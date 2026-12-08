@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from .agent import DEFAULT_MAX_TURNS
 from .tools import TOOL_REGISTRY
 
 
@@ -94,6 +95,9 @@ def load_agent_config(path: str, agent_id: str | None = None) -> Dict[str, Any]:
         raw_config = yaml.safe_load(file_handle) or {}
 
     defaults = raw_config.get("defaults", {})
+    graph_id = raw_config.get("graph_id")
+    if graph_id is not None and (not isinstance(graph_id, str) or not graph_id.strip()):
+        raise ValueError("graph_id must be a non-empty string")
     agents = raw_config.get("agents", [])
     if not agents:
         raise ValueError("agent_config.yaml must contain at least one agent")
@@ -145,6 +149,8 @@ def load_agent_config(path: str, agent_id: str | None = None) -> Dict[str, Any]:
     mcp_servers, mcp_tools = _load_mcp_config(raw_config, selected_agent)
 
     return {
+        "graph_id": raw_config.get("graph_id") or str(config_path.resolve()),
+        "graph_label": raw_config.get("graph_id") or config_path.name,
         "mcp_servers": mcp_servers,
         "mcp_tools": mcp_tools,
         "id": selected_agent.get("id"),
@@ -154,6 +160,7 @@ def load_agent_config(path: str, agent_id: str | None = None) -> Dict[str, Any]:
         "max_completion_tokens": defaults.get("max_completion_tokens", 2000),
         "tool_choice": defaults.get("tool_choice", "auto"),
         "reasoning_effort": selected_agent.get("reasoning_effort", defaults.get("reasoning_effort")),
+        "max_turns": selected_agent.get("max_turns", defaults.get("max_turns", DEFAULT_MAX_TURNS)),
         "parallel_tool_calls": defaults.get("parallel_tool_calls"),
         "hosted_tools": [dict(hosted_tool) for hosted_tool in hosted_tools],
     }

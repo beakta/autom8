@@ -114,9 +114,11 @@ def test_tool_errors_and_binary_results_are_preserved():
     tools = MCPTools({"server": stdio_config()}, {"server": ["fail", "mixed"]}, [])
     with tools.connect():
         failure = tools.call("server__fail", {})
+        assert failure.is_error is True
         assert failure.model_output["isError"] is True
         assert "deliberate tool failure" in failure.to_model_json()
         result = tools.call("server__mixed", {})
+        assert result.is_error is False
         assert result.values[0]["content"][1]["data"] == "aGVsbG8="
         assert result.values[0]["_meta"]["application_only"] == "private metadata"
         assert "aGVsbG8=" not in result.to_model_json()
@@ -141,16 +143,18 @@ def test_connections_close_when_the_model_fails(monkeypatch):
     assert not agent._mcp_tools.definitions
 
 
-def test_request_timeout_disables_server_without_retrying(caplog):
+def test_request_timeout_keeps_tools_available_for_a_later_attempt(caplog):
     tools = MCPTools({"server": stdio_config(timeout_seconds=1)}, {"server": ["wait"]}, [])
     with tools.connect():
         result = tools.call("server__wait", {"seconds": 10})
+        assert result.is_error is True
         assert result.model_output["isError"] is True
         assert "Execution was not confirmed" in result.to_model_json()
-        assert tools.definitions == []
-        assert tools.call("server__wait", {"seconds": 0}).model_output["isError"] is True
+        assert [definition["name"] for definition in tools.definitions] == ["server__wait"]
+        assert tools.call("server__wait", {"seconds": 0}).model_output["isError"] is False
+        assert tools.status == {"server": "connected"}
     assert "server/wait" in caplog.text
-    assert not tools._failed_servers
+    assert not tools.definitions
 
 
 @pytest.mark.parametrize("selection, reserved_names, error", [(["missing"], [], "Unknown MCP tools"), (["add"], ["server__add"], "collision")])
@@ -344,7 +348,11 @@ def test_agent_continues_with_python_tools_when_all_servers_fail_and_recovers(mo
     assert {tool["name"] for tool in requests[-1]["tools"]} == {"local", "server__add"}
 
 
-def test_mid_invocation_failure_keeps_healthy_tools_and_does_not_retry(fake_mcp_connection, monkeypatch, caplog):
+def test_model_requested_retries_keep_tools_and_mcp_recording_identity(fake_mcp_connection, tmp_path, monkeypatch, caplog):
+    import sqlite3
+
+    database = tmp_path / "activity.db"
+    monkeypatch.setenv("AUTOM8_DATABASE_PATH", str(database))
     failed_calls = []
 
     async def list_tools(*, params):
@@ -359,25 +367,61 @@ def test_mid_invocation_failure_keeps_healthy_tools_and_does_not_retry(fake_mcp_
 
     closed = fake_mcp_connection({"broken": SimpleNamespace(list_tools=list_tools, call_tool=broken_call),
                                   "healthy": SimpleNamespace(list_tools=list_tools, call_tool=healthy_call)})
-    agent = Agent(model="m", tool_registry={}, mcp_servers={"broken": {}, "healthy": {}}, mcp_tools={"broken": "*", "healthy": "*"})
+    agent = Agent(model="m", tool_registry={}, mcp_servers={"broken": {}, "healthy": {}}, mcp_tools={"broken": "*", "healthy": "*"}, record=True)
     request_count = 0
 
     def fake_responses(**request):
         nonlocal request_count
         request_count += 1
+        assert [tool["name"] for tool in request["tools"]] == ["broken__run", "healthy__run"]
         if request_count == 1:
+            return SimpleNamespace(output=[{"type": "function_call", "call_id": "first", "name": "broken__run", "arguments": "{}"}], output_text="")
+        if request_count == 2:
             return SimpleNamespace(output=[{"type": "function_call", "call_id": str(index), "name": name, "arguments": "{}"}
-                                           for index, name in enumerate(("broken__run", "broken__run", "healthy__run"))], output_text="")
-        assert [tool["name"] for tool in request["tools"]] == ["healthy__run"]
+                                           for index, name in enumerate(("broken__run", "healthy__run"))], output_text="")
         assert "private connection details" not in str(request["input"])
+        assert "ConnectionError" in str(request["input"])
         return SimpleNamespace(output=[], output_text="Done")
 
     monkeypatch.setattr("autom8.agent.responses", fake_responses)
     result = agent.invoke("Run tools")
     assert result.response == "Done"
-    assert failed_calls == ["run"]
+    assert failed_calls == ["run", "run"]
     assert [call.result.model_output["isError"] for call in result.tool_calls] == [True, True, False]
+    assert [call.result.is_error for call in result.tool_calls] == [True, True, False]
     assert "broken/run" in caplog.text
+    assert closed == [True]
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT tool_key, kind, server FROM tool_calls ORDER BY rowid").fetchall() == [
+            ("mcp:broken:run", "mcp", "broken"), ("mcp:broken:run", "mcp", "broken"), ("mcp:healthy:run", "mcp", "healthy")]
+        assert connection.execute("SELECT COUNT(*) FROM availability WHERE tool_key = 'mcp:broken:run'").fetchone()[0] == 3
+
+
+def test_temporary_call_failure_does_not_block_sibling_tools_or_recovery(fake_mcp_connection):
+    calls = []
+
+    async def list_tools(*, params):
+        return ListToolsResult(tools=[Tool(name=name, inputSchema={"type": "object"}) for name in ("read", "list")])
+
+    async def call_tool(name, arguments):
+        calls.append(name)
+        if len(calls) == 1:
+            raise TimeoutError("private timeout details")
+        return CallToolResult(content=[{"type": "text", "text": "recovered"}])
+
+    closed = fake_mcp_connection({"server": SimpleNamespace(list_tools=list_tools, call_tool=call_tool)})
+    tools = MCPTools({"server": {}}, {"server": "*"}, [])
+    with tools.connect():
+        failure = tools.call("server__read", {})
+        assert calls == ["read"]
+        assert failure.model_output["isError"] is True
+        assert "TimeoutError" in failure.to_model_json()
+        assert "Execution was not confirmed" in failure.to_model_json()
+        assert "private timeout details" not in failure.to_model_json()
+        assert set(tools.metadata) == {"server__read", "server__list"}
+        assert tools.call("server__list", {}).model_output["isError"] is False
+        assert tools.call("server__read", {}).model_output["isError"] is False
+        assert calls == ["read", "list", "read"]
     assert closed == [True]
 
 
@@ -550,13 +594,23 @@ def test_cli_initializes_and_prints_readiness_before_input(fake_mcp_connection, 
         raise ConnectionError("unavailable")
 
     closed = fake_mcp_connection({"healthy": SimpleNamespace(list_tools=list_tools), "broken": SimpleNamespace(list_tools=broken_list_tools)})
-    agent = Agent(model="m", tool_registry={}, mcp_servers={"healthy": {}, "broken": {}}, mcp_tools={"healthy": "*", "broken": "*"})
+    agents = {agent_id: Agent(model="m", tool_registry={}, agent_id=agent_id, mcp_servers={"healthy": {}, "broken": {}},
+                              mcp_tools={"healthy": "*", "broken": "*"}) for agent_id in ("coder", "reviewer")}
+    agents["synthesizer"] = Agent(model="m", tool_registry={}, agent_id="synthesizer")
     monkeypatch.setitem(sys.modules, "pyfiglet", SimpleNamespace(Figlet=lambda **options: SimpleNamespace(renderText=lambda text: text)))
     monkeypatch.setitem(sys.modules, "dotenv", SimpleNamespace(load_dotenv=lambda: None))
     monkeypatch.setitem(sys.modules, "prompt_toolkit", None)
     namespace = runpy.run_path(str(Path(__file__).parents[1] / "examples" / "autom8_CLI.py"))
-    monkeypatch.setitem(namespace["main"].__globals__, "load_agent_config", lambda path: {})
-    monkeypatch.setattr(Agent, "from_config", lambda config: agent)
+    monkeypatch.setitem(namespace["main"].__globals__, "load_agent_config", lambda path, agent_id: {"id": agent_id})
+
+    execution_ids = []
+
+    def from_config(config, *, record=False, execution_id=None):
+        assert record is True
+        execution_ids.append(execution_id)
+        return agents[config["id"]]
+
+    monkeypatch.setattr(Agent, "from_config", from_config)
     mcp_logger = logging.getLogger("autom8.mcp")
     monkeypatch.setattr(mcp_logger, "handlers", [])
     monkeypatch.setattr(mcp_logger, "level", logging.WARNING)
@@ -564,12 +618,17 @@ def test_cli_initializes_and_prints_readiness_before_input(fake_mcp_connection, 
 
     def first_input(prompt):
         output = capsys.readouterr()
-        assert "Ready · 0 Python tools · 1 MCP connected · 1 unavailable" in output.out
+        for agent_id in ("coder", "reviewer"):
+            assert f"{agent_id} · Ready · 0 Python tools · 1 MCP connected · 1 unavailable" in output.out
+            assert agents[agent_id].mcp_status == {"healthy": "connected", "broken": "unavailable"}
+        assert "synthesizer · Ready · 0 Python tools · 0 MCP connected · 0 unavailable" in output.out
         assert "Could not discover tools on MCP server 'broken'" in output.err
-        assert agent.mcp_status == {"healthy": "connected", "broken": "unavailable"}
         raise EOFError()
 
     monkeypatch.setattr("builtins.input", first_input)
     namespace["main"]()
-    assert closed == [True]
-    assert agent.mcp_status == {"healthy": "disconnected", "broken": "disconnected"}
+    assert closed == [True, True]
+    assert len(execution_ids) == 3 and len(set(execution_ids)) == 1
+    assert isinstance(execution_ids[0], int)
+    for agent_id in ("coder", "reviewer"):
+        assert agents[agent_id].mcp_status == {"healthy": "disconnected", "broken": "disconnected"}

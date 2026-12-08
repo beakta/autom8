@@ -13,6 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ui = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
 dev = [
     "pyfiglet",
     "prompt-toolkit",
@@ -26,3 +27,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["autom8"]
+
+[project.scripts]
+autom8 = "autom8.ui:main"

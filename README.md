@@ -18,6 +18,7 @@ It uses LiteLLM's Responses interface for model calls, so models are selected wi
 - [MCP tools](#mcp-tools)
 - [Autom8 Built-in tools](#autom8-built-in-tools)
 - [Observability](#observability)
+- [Interaction graph](#interaction-graph)
 
 ## Install from GitHub
 
@@ -68,8 +69,8 @@ agent.invoke("Hello", model="anthropic/claude-sonnet-4-5")
 
 `Agent.invoke(...)` returns an `AgentResult` containing the final response and any Python or MCP tool calls made while producing it.
 The `response_items` field contains the typed Responses output items, including hosted-tool calls and citation annotations.
-`cost_usd` is the LiteLLM-provided or calculated cost of all model calls made for that answer and `conversation_cost_usd` is the running total for its `chat_id`.
-Both are in USD and are `None` if any required model-call cost is unavailable.
+`cost_usd` is the LiteLLM-provided or calculated cost of all model calls made for that answer and `conversation_cost_usd` is the running total for its `chat_id`. Both are `None` when any model call could not be priced.
+Both are in USD. Missing costs are excluded from the estimate and counted separately.
 Conversation totals reset with `Agent.reset(chat_id)` or when the conversation's instructions change.
 These totals cover LiteLLM model calls, not costs incurred by locally executed tools, and are held in memory with the conversation history.
 Every tool must return a `ToolResult`.
@@ -90,6 +91,15 @@ images = result.results("image")
 `values` are returned to the calling application through `results()`.
 `model_output` is the only tool-result payload added to the LLM conversation.
 Do not put sensitive or application-only data in `model_output`.
+`ToolResult.is_error` defaults to `False`. Set it explicitly when a tool returns an unsuccessful result:
+
+```python
+return ToolResult(type="data", values=[], model_output={"error": "File not found"}, is_error=True)
+```
+
+Built-in Python tools and the MCP adapter set this flag for their error results; recording uses the same flag for every tool.
+The flag is included in application-side serialization, while `to_model_json()` still returns only `model_output`.
+Keys such as `error` or `isError` inside a custom tool's payload do not determine its status.
 
 Configure provider keys with LiteLLM's standard environment variables, for example `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `MISTRAL_API_KEY`, or `GEMINI_API_KEY`.
 
@@ -101,6 +111,7 @@ For local development setup, see [CONTRIBUTING.md](CONTRIBUTING.md).
 defaults:
   model: provider/model-name
   reasoning_effort: string
+  max_turns: integer  # max LLM calls per invoke, default 100
   max_completion_tokens: integer
   tool_choice: string
   parallel_tool_calls: boolean
@@ -114,6 +125,7 @@ agents:
   - id: string
     model: provider/model-name
     system_prompt: string
+    max_turns: integer
     tool_names:
       - string
     hosted_tools:
@@ -225,7 +237,9 @@ with agent.connect():
 ```
 
 Connections close when the context exits.
-Unavailable servers are omitted; other tools remain usable.
+Servers that cannot connect or complete discovery are omitted; other tools remain usable.
+If a tool call fails, its tools remain available and the model receives the error type and a warning that execution was not confirmed.
+Autom8 does not automatically retry the call; the model can choose whether to make another attempt.
 MCP calls appear in `result.tool_calls`, and `result.results("mcp")` returns their full results.
 
 Supports stdio and Streamable HTTP with configured credentials or headers.
@@ -254,3 +268,78 @@ from autom8 import Agent, load_agent_config
 agent_config = load_agent_config("agent_config.yaml")
 agent = Agent.from_config(agent_config, builtin_tool_decorator=<decorator>)
 ```
+
+## Interaction graph
+
+Enable recording when creating an agent:
+
+```python
+agent = Agent.from_config(load_agent_config("agents.yaml"), record=True)
+# Direct Python configuration works too:
+agent = Agent(model="openai/gpt-5", record=True, graph_id="my-project", agent_id="researcher")
+```
+
+`record` defaults to `False`: no database or recordings are created unless enabled.
+Pass the same optional `execution_id` to participating agents to group their runs across agents and conversations:
+
+```python
+execution_id = "experiment-42"
+coder = Agent.from_config(load_agent_config("agents.yaml", "coder"), record=True, execution_id=execution_id)
+reviewer = Agent.from_config(load_agent_config("agents.yaml", "reviewer"), record=True, execution_id=execution_id)
+```
+
+`execution_id` defaults to `None` and accepts strings or integers; integers are normalized to strings (`42` and `"42"` identify the same execution).
+Callers choose the ID and its scope. The CLI example generates one Unix-millisecond timestamp for all agents per launch.
+Use the Execution ID filter under More filters to inspect one execution. Existing recordings have no execution ID and remain visible under All executions.
+
+When enabled, Autom8 automatically records runs, tools available for each model request, and tool-call outcomes and durations.
+Built-in and custom Python tools require no changes or decorators; MCP tools retain their server and original tool names.
+Hosted tools are not recorded because providers such as OpenAI do not report them consistently.
+Prompts, instructions, tool arguments, results, credentials, and exception messages are not stored.
+Run costs cover model calls only. Calls and runs without a terminal record are shown as unfinished.
+If SQLite recording fails, Autom8 logs a warning and continues with recording disabled for that agent.
+
+Records are stored in `~/.autom8/autom8.db` by default.
+Set the `AUTOM8_DATABASE_PATH` environment variable to use another database; `~` is expanded automatically.
+Each YAML file has its own graph, scoped by its resolved path unless you set a stable top-level `graph_id`:
+
+```yaml
+graph_id: my-project
+agents:
+  - id: researcher
+    model: openai/gpt-5
+    system_prompt: Research the question.
+    tool_names: [read_file]
+```
+
+Keep `graph_id` unchanged when moving or renaming the file to preserve its graph history.
+Agents are scoped to their graph, so the same agent ID in two configurations remains separate.
+For agents created directly in Python, the default graph is `default`.
+Agents created in Python or without an `id` in YAML get an agent ID unique to the instance;
+provide `graph_id` and `agent_id` (or `id` in YAML) to group activity across application restarts.
+Only agents and tools observed during recorded runs appear in the inspector.
+
+From a local checkout, install the optional web dependencies and frontend dependencies (requires Node.js and npm):
+
+```bash
+pip install -e '.[ui]'
+npm --prefix ui ci
+```
+
+Start the React frontend and read-only API together:
+
+```bash
+autom8 ui
+```
+
+Open `http://localhost:5173`. The frontend proxies `/api` requests to the API on port 8000. Ctrl+C stops both servers.
+The API binds to localhost and reads the database without loading agent configurations or running tools.
+Use `autom8 ui --database /path/to/autom8.db` to select another database.
+Use `--port` to change the API port; the frontend proxy follows it automatically.
+The page starts with an overview of runs, tool calls, failures, and model cost, followed by Needs attention:
+failing tools and runs, calls that never finished, and tools an agent can use but never called. Expand an item to see its details in place.
+The map shows which agents use which tools and which MCP servers provide them; select an agent or tool to see its details under the map.
+Choose the project in the header, then filter by time, agent, execution, conversation ID, or run.
+The activity log lists the latest tool calls; expand a call’s run entry to inspect its run.
+Available means the agent was offered the tool in its most recent recorded request within the selection, not a live permission check.
+The view updates automatically every 2 seconds while the tab is visible; use Refresh to reload immediately.

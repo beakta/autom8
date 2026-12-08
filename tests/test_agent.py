@@ -139,6 +139,25 @@ def test_invoke_rejects_invalid_tool_result(monkeypatch):
         agent.invoke("Search")
 
 
+def test_invoke_stops_after_max_turns(monkeypatch):
+    def search(query):
+        return ToolResult(type="data", values=[], model_output={})
+    requested_tool_call = {"type": "function_call", "call_id": "1", "name": "search", "arguments": '{"query": "example"}'}
+    llm_calls = []
+    agent = Agent(model="m", tool_registry={"search": search}, max_turns=3)
+    monkeypatch.setattr(agent, "_execute_llm_call",
+                        lambda prompt, model, response_format: llm_calls.append(model) or SimpleNamespace(output=[requested_tool_call], output_text=""))
+    with pytest.raises(RuntimeError, match="max_turns"):
+        agent.invoke("Search")
+    assert len(llm_calls) == 3
+
+
+@pytest.mark.parametrize("max_turns", [0, -1, "20", 2.5, True])
+def test_agent_rejects_invalid_max_turns(max_turns):
+    with pytest.raises(ValueError, match="max_turns"):
+        Agent(model="m", max_turns=max_turns)
+
+
 def test_invoke_preserves_hosted_tool_items_and_citations(monkeypatch):
     citation = {"type": "url_citation", "start_index": 0, "end_index": 6, "title": "Source", "url": "https://example.com"}
     hosted_tool_call = {"type": "web_search_call", "id": "search-1", "status": "completed"}
@@ -192,18 +211,18 @@ def test_costs_include_all_model_calls_and_are_scoped_to_conversations(monkeypat
     assert agent.invoke("Changed", chat_id=2, instructions="new").conversation_cost_usd == pytest.approx(0.04)
 
 
-def test_missing_cost_does_not_report_partial_total(monkeypatch):
+def test_any_unpriced_call_makes_cost_unavailable(monkeypatch):
     agent = Agent(model="m", tool_registry={})
     known_response = text_response("Known")
     known_response._hidden_params = {"response_cost": 0.01}
     model_responses = iter([known_response, text_response("Unknown"), known_response])
     monkeypatch.setattr(agent, "_execute_llm_call", lambda prompt, model, response_format: next(model_responses))
-
     assert agent.invoke("First").conversation_cost_usd == pytest.approx(0.01)
     unknown_result = agent.invoke("Second")
-    assert unknown_result.cost_usd is None
-    assert unknown_result.conversation_cost_usd is None
-    assert agent.invoke("Third").conversation_cost_usd is None
+    assert (unknown_result.cost_usd, unknown_result.conversation_cost_usd) == (None, None)
+    third_result = agent.invoke("Third")
+    assert third_result.cost_usd == pytest.approx(0.01)
+    assert third_result.conversation_cost_usd is None
 
 
 def test_invoke_calculates_cost_for_responses_api_usage(monkeypatch):
