@@ -25,3 +25,22 @@ Run the example from the `examples/` directory:
 cd examples
 python autom8_example_agent.py
 ```
+
+
+## Interaction graph UI
+The recorder is in `autom8/recording.py`, the read-only FastAPI server is in `autom8/ui.py`, and the React source is in `ui/`.
+Install the optional server dependencies with `pip install -e '.[ui]'` and the frontend dependencies:
+```bash
+npm --prefix ui ci
+autom8 ui
+```
+
+Open `http://localhost:5173`.
+The command starts both servers and `Ctrl+C` stops both.
+API requests are proxied to port 8000, or the port selected with `autom8 ui --port`.
+Run `python -m pytest` with the UI extra installed to include the web API checks.
+
+To record multi-agent activity, run `python examples/autom8_CLI.py` from the repository root with the dev extra installed and provider credentials configured.
+Each question goes to `coder` and `reviewer` sequentially, then `synthesizer` combines their independent answers.
+The executors share read-only Python and MCP tools; the synthesizer has no tools. All three agents record under the same configuration.
+Ask both executors to list the current directory, then refresh the UI to inspect their separate uses of `list_files`.

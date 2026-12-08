@@ -35,7 +35,7 @@ def read_file_tool(filename: str = ".") -> ToolResult:
         return ToolResult(type="data", values=[result], model_output=result)
     except Exception as e:
         result = {"error": str(e)}
-        return ToolResult(type="data", values=[result], model_output=result)
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
 
 
 def list_files_tool(path: str = ".") -> ToolResult:
@@ -54,7 +54,7 @@ def list_files_tool(path: str = ".") -> ToolResult:
         return ToolResult(type="data", values=[result], model_output=result)
     except Exception as e:
         result = {"error": str(e)}
-        return ToolResult(type="data", values=[result], model_output=result)
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
 
 
 def edit_file_tool(path: str = ".", old_str: str = "", new_str: str = "") -> ToolResult:
@@ -71,7 +71,7 @@ def edit_file_tool(path: str = ".", old_str: str = "", new_str: str = "") -> Too
         full_path = _resolve_abs_path(path)
         if not full_path.exists() and old_str != "":
             result = {"path": str(full_path), "action": "path does not exist"}
-            return ToolResult(type="data", values=[result], model_output=result)
+            return ToolResult(type="data", values=[result], model_output=result, is_error=True)
         if old_str == "":
             full_path.write_text(new_str, encoding="utf-8")
             result = {"path": str(full_path), "action": f"Created file {path}"}
@@ -79,14 +79,14 @@ def edit_file_tool(path: str = ".", old_str: str = "", new_str: str = "") -> Too
         original = full_path.read_text(encoding="utf-8")
         if original.find(old_str) == -1:
             result = {"path": str(full_path), "action": "old_str not found"}
-            return ToolResult(type="data", values=[result], model_output=result)
+            return ToolResult(type="data", values=[result], model_output=result, is_error=True)
         edited = original.replace(old_str, new_str, 1)
         full_path.write_text(edited, encoding="utf-8")
         result = {"path": str(full_path), "action": "Edited: old_str replaced by new_str successfully"}
         return ToolResult(type="data", values=[result], model_output=result)
     except Exception as e:
         result = {"error": str(e)}
-        return ToolResult(type="data", values=[result], model_output=result)
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
 
 
 def create_directory_tool(path: str = ".") -> ToolResult:
@@ -104,7 +104,7 @@ def create_directory_tool(path: str = ".") -> ToolResult:
         return ToolResult(type="data", values=[result], model_output=result)
     except Exception as e:
         result = {"error": str(e)}
-        return ToolResult(type="data", values=[result], model_output=result)
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
 
 
 def git_status_tool() -> ToolResult:

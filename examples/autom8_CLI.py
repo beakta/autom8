@@ -1,5 +1,7 @@
 import logging
+from contextlib import ExitStack
 from pathlib import Path
+from time import time_ns
 
 from pyfiglet import Figlet
 
@@ -27,6 +29,8 @@ ASSISTANT_COLOR = "\u001b[93m"
 RESET_COLOR = "\u001b[0m"
 
 
+EXECUTION_ID = time_ns() // 1_000_000
+
 def main() -> None:
     mcp_logger = logging.getLogger("autom8.mcp")
     mcp_handler = logging.StreamHandler()
@@ -38,12 +42,16 @@ def main() -> None:
 
     # config_path = Path(__file__).with_name("grok_agent_config.yaml")
     config_path = Path(__file__).with_name("agent_config.yaml")
-    agent_config = load_agent_config(str(config_path))
-    agent = Agent.from_config(agent_config)
-    with agent.connect(): # Not strictly needed. Used to not reload/reconnect to MCP/tool descovery for every query
-        server_statuses = list(agent.mcp_status.values())
-        print(f"Ready · {len(agent.tool_registry)} Python tools · "
-              f"{server_statuses.count('connected')} MCP connected · {server_statuses.count('unavailable')} unavailable")
+    print(f"Execution: {EXECUTION_ID}")
+    executors = [Agent.from_config(load_agent_config(str(config_path), agent_id), record=True, execution_id=EXECUTION_ID)
+                 for agent_id in ("coder", "reviewer")]
+    synthesizer = Agent.from_config(load_agent_config(str(config_path), "synthesizer"), record=True, execution_id=EXECUTION_ID)
+    with ExitStack() as connections:
+        for agent in [*executors, synthesizer]:
+            connections.enter_context(agent.connect())
+            server_statuses = list(agent.mcp_status.values())
+            print(f"{agent.agent_id} · Ready · {len(agent.tool_registry)} Python tools · "
+                  f"{server_statuses.count('connected')} MCP connected · {server_statuses.count('unavailable')} unavailable")
         while True:
             try:
                 if terminal_input is not None:
@@ -53,7 +61,13 @@ def main() -> None:
             except (KeyboardInterrupt, EOFError):
                 break
 
-            result = agent.invoke(user_input, on_tool_call=lambda name, arguments: print(f"\nCalling {name}: {arguments}"))
+            executor_answers = []
+            for executor in executors:
+                print(f"\n{executor.agent_id} is investigating…")
+                result = executor.invoke(user_input, on_tool_call=lambda name, arguments: print(f"\nCalling {name}: {arguments}"))
+                executor_answers.append(f"{executor.agent_id}:\n{result.response}")
+            synthesis_prompt = f"Original question:\n{user_input}\n\nIndependent executor answers:\n" + "\n\n".join(executor_answers)
+            result = synthesizer.invoke(synthesis_prompt)
 
             print(f"\n{ASSISTANT_COLOR}{result.response}{RESET_COLOR}")
 

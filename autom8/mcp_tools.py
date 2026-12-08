@@ -42,15 +42,16 @@ class MCPTools:
         self.definitions: list[dict[str, Any]] = []
         self._routes: dict[str, Any] = {}
         self._portal = None
-        self._failed_servers: set[str] = set()
         self._connected_servers: set[str] = set()
+
 
     @property
     def status(self) -> dict[str, str]:
         if self._portal is None:
             return {server_name: "disconnected" for server_name in self.server_configs}
-        return {server_name: "connected" if server_name in self._connected_servers - self._failed_servers else "unavailable"
+        return {server_name: "connected" if server_name in self._connected_servers else "unavailable"
                 for server_name in self.server_configs}
+
 
     @contextmanager
     def connect(self):
@@ -85,27 +86,30 @@ class MCPTools:
         finally:
             self.definitions.clear()
             self._routes.clear()
-            self._failed_servers.clear()
             self._connected_servers.clear()
             self._portal = None
+
 
     def handles(self, tool_name: str) -> bool:
         return tool_name in self._routes
 
+
+    @property
+    def metadata(self) -> dict[str, dict[str, str]]:
+        return {model_name: {"key": f"mcp:{server_name}:{original_name}", "name": original_name, "kind": "mcp", "server": server_name}
+                for model_name, (server_name, session, original_name) in self._routes.items()}
+
+
     def call(self, tool_name: str, arguments: dict[str, Any]) -> ToolResult:
         server_name, session, original_name = self._routes[tool_name]
-        failure_output = {"content": [{"type": "text", "text": "Tool unavailable. Execution was not confirmed; do not assume it had no effect."}],
-                          "isError": True}
-        if server_name in self._failed_servers:
-            return ToolResult(type="mcp", values=[failure_output], model_output=failure_output)
         try:
             result = self._portal.call(session.call_tool, original_name, arguments)
-        except Exception:
-            logger.warning("MCP call '%s/%s' failed; continuing without this server's tools.", server_name, original_name)
+        except Exception as error:
+            logger.warning("MCP call '%s/%s' failed (%s).", server_name, original_name, type(error).__name__)
             logger.debug("MCP tool call failed for '%s/%s'", server_name, original_name, exc_info=True)
-            self._failed_servers.add(server_name)
-            self.definitions[:] = [definition for definition in self.definitions if self._routes[definition["name"]][0] != server_name]
-            return ToolResult(type="mcp", values=[failure_output], model_output=failure_output)
+            failure_message = f"Tool call failed ({type(error).__name__}). Execution was not confirmed; do not assume it had no effect."
+            failure_output = {"content": [{"type": "text", "text": failure_message}], "isError": True}
+            return ToolResult(type="mcp", values=[failure_output], model_output=failure_output, is_error=True)
         raw_result = result.model_dump(mode="json", by_alias=True, exclude_none=True)
         model_content = []
         for content in raw_result["content"]:
@@ -123,4 +127,4 @@ class MCPTools:
         model_output = {"content": model_content, "isError": result.isError}
         if result.structuredContent is not None:
             model_output["structuredContent"] = result.structuredContent
-        return ToolResult(type="mcp", values=[raw_result], model_output=model_output)
+        return ToolResult(type="mcp", values=[raw_result], model_output=model_output, is_error=result.isError)

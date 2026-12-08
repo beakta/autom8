@@ -20,6 +20,16 @@ def test_load_agent_config_reads_optional_reasoning_effort(tmp_path):
     assert config["reasoning_effort"] == "medium"
 
 
+@pytest.mark.parametrize("config_text, expected_max_turns",
+                         [("agents:\n  - id: a\n    system_prompt: A\n", 100),
+                          ("defaults:\n  max_turns: 20\nagents:\n  - id: a\n    system_prompt: A\n", 20),
+                          ("defaults:\n  max_turns: 20\nagents:\n  - id: a\n    system_prompt: A\n    max_turns: 100\n", 100)])
+def test_load_agent_config_reads_max_turns(tmp_path, config_text, expected_max_turns):
+    path = tmp_path / "agents.yaml"
+    path.write_text(config_text, encoding="utf-8")
+    assert load_agent_config(str(path))["max_turns"] == expected_max_turns
+
+
 @pytest.mark.parametrize("default_settings, agent_settings, expected_reasoning_effort",
                          [({"reasoning_effort": "medium"}, {}, "medium"),
                           ({"reasoning_effort": "medium"}, {"reasoning_effort": "high"}, "high"),

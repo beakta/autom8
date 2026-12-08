@@ -8,6 +8,7 @@ class ToolResult:
     type: str
     values: list[Any]
     model_output: Any
+    is_error: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
