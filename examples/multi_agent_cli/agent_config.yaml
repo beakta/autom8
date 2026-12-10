@@ -28,6 +28,8 @@ agents:
       Use available tools when needed.
       If no tool is needed, respond normally.
       For current weather, use the weather MCP tool. If it fails, report the failure instead of guessing.
+    instruction_files: &executor_instruction_files
+      - AGENTS.md
     tool_names: &executor_tools
       - read_file
       - list_files
@@ -60,6 +62,7 @@ agents:
       Independently investigate the user's question, checking assumptions, edge cases, and alternative explanations.
       Use the available read-only tools for evidence. Explain proposed changes without modifying files.
       If a tool fails, report the failure instead of guessing.
+    instruction_files: *executor_instruction_files
     tool_names: *executor_tools
     mcp_tools: *executor_mcp_tools
 
