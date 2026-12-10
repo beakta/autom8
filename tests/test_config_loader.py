@@ -151,3 +151,50 @@ def test_load_mcp_config_ignores_unselected_and_disabled_server_values(tmp_path,
     config = load_agent_config(str(path))
     assert config["mcp_servers"] == {"selected": {"transport": "stdio", "command": "python", "startup_timeout_seconds": 2}}
     assert config["mcp_tools"] == {"selected": ["add"]}
+
+
+def test_load_agent_config_appends_instruction_files_relative_to_yaml(tmp_path):
+    (tmp_path / "prompts").mkdir()
+    (tmp_path / "prompts" / "personality.md").write_text("Be friendly.", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text("Use Python.", encoding="utf-8")
+    path = tmp_path / "agents.yaml"
+    path.write_text("agents:\n  - id: a\n    system_prompt: Base.\n    instruction_files:\n      - prompts/personality.md\n      - AGENTS.md\n", encoding="utf-8")
+    assert load_agent_config(str(path))["system_prompt"] == "Base.\n\nBe friendly.\n\nUse Python."
+
+
+def test_load_agent_config_allows_instruction_files_without_system_prompt(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("Use Python.", encoding="utf-8")
+    path = tmp_path / "agents.yaml"
+    path.write_text("agents:\n  - id: a\n    instruction_files: [AGENTS.md]\n", encoding="utf-8")
+    assert load_agent_config(str(path))["system_prompt"] == "Use Python."
+
+
+def test_load_agent_config_requires_system_prompt_or_instruction_files(tmp_path):
+    path = tmp_path / "agents.yaml"
+    path.write_text("agents:\n  - id: a\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="system_prompt or instruction_files"):
+        load_agent_config(str(path))
+
+
+def test_load_agent_config_reads_instruction_files_as_plain_text(tmp_path):
+    instructions = "@other.md\n@missing.md\n@AGENTS.md\nContact me @alice.\n"
+    (tmp_path / "other.md").write_text("Do not expand this file.", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(instructions, encoding="utf-8")
+    path = tmp_path / "agents.yaml"
+    path.write_text("agents:\n  - id: a\n    instruction_files: [AGENTS.md]\n", encoding="utf-8")
+    assert load_agent_config(str(path))["system_prompt"] == instructions
+
+
+def test_load_agent_config_rejects_missing_instruction_file(tmp_path):
+    path = tmp_path / "agents.yaml"
+    path.write_text("agents:\n  - id: a\n    instruction_files: [AGENTS.md]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Instruction file was not found"):
+        load_agent_config(str(path))
+
+
+@pytest.mark.parametrize("instruction_files", ["AGENTS.md", "[1]", "['']"])
+def test_load_agent_config_rejects_invalid_instruction_files(tmp_path, instruction_files):
+    path = tmp_path / "agents.yaml"
+    path.write_text(f"agents:\n  - id: a\n    system_prompt: A\n    instruction_files: {instruction_files}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="instruction_files must be a list"):
+        load_agent_config(str(path))

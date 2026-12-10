@@ -600,7 +600,7 @@ def test_cli_initializes_and_prints_readiness_before_input(fake_mcp_connection, 
     monkeypatch.setitem(sys.modules, "pyfiglet", SimpleNamespace(Figlet=lambda **options: SimpleNamespace(renderText=lambda text: text)))
     monkeypatch.setitem(sys.modules, "dotenv", SimpleNamespace(load_dotenv=lambda: None))
     monkeypatch.setitem(sys.modules, "prompt_toolkit", None)
-    namespace = runpy.run_path(str(Path(__file__).parents[1] / "examples" / "autom8_CLI.py"))
+    namespace = runpy.run_path(str(Path(__file__).parents[1] / "examples" / "multi_agent_cli" / "autom8_CLI.py"))
     monkeypatch.setitem(namespace["main"].__globals__, "load_agent_config", lambda path, agent_id: {"id": agent_id})
 
     execution_ids = []

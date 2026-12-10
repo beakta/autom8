@@ -125,12 +125,19 @@ agents:
   - id: string
     model: provider/model-name
     system_prompt: string
+    instruction_files:
+      - path/relative/to/yaml.md
     max_turns: integer
     tool_names:
       - string
     hosted_tools:
       - type: provider-hosted-tool-type
 ```
+
+`instruction_files` lists files whose contents are appended to `system_prompt`, in order, separated by blank lines.
+Paths are relative to the YAML file, and an agent must define `system_prompt`, `instruction_files`, or both.
+Files are read as plain text; `@path` references are not expanded. List additional files in `instruction_files`.
+Missing files raise a `ValueError`.
 
 `tool_names` selects Python functions that Autom8 executes locally.
 `hosted_tools` contains tools that the model provider executes, for example:
@@ -223,7 +230,7 @@ Use the MCP server's connection details and advertised tool names.
 
 `${VARIABLE}` expands environment variables.
 Relative paths use the application's working directory, not the YAML file's directory.
-See [examples/mcp_agent_config.yaml](examples/mcp_agent_config.yaml) for a complete HTTP configuration.
+See [examples/mcp/mcp_agent_config.yaml](examples/mcp/mcp_agent_config.yaml) for a complete HTTP configuration.
 
 `agent.invoke()` opens and closes connections automatically.
 For repeated calls, use `agent.connect()` to reuse connections:

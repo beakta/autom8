@@ -29,6 +29,12 @@ def _load_custom_tool(tool_name: str, tool_path: str) -> Any:
     return tool
 
 
+def _read_instruction_file(file_path: Path) -> str:
+    if not file_path.is_file():
+        raise ValueError(f"Instruction file was not found: '{file_path}'")
+    return file_path.read_text(encoding="utf-8")
+
+
 def _load_mcp_config(raw_config: Dict[str, Any], selected_agent: Dict[str, Any]) -> tuple[dict, dict]:
     servers = raw_config.get("mcp_servers", {})
     tool_selection = selected_agent.get("mcp_tools", {})
@@ -135,9 +141,14 @@ def load_agent_config(path: str, agent_id: str | None = None) -> Dict[str, Any]:
             raise ValueError(f"Unknown tool '{tool_name}' in agent_config.yaml")
         tool_registry[tool_name] = available_tools[tool_name]
 
-    system_prompt = selected_agent.get("system_prompt")
-    if not system_prompt:
-        raise ValueError("Each agent in agent_config.yaml must define system_prompt")
+    instruction_files = selected_agent.get("instruction_files", [])
+    if not isinstance(instruction_files, list) or any(not isinstance(file_name, str) or not file_name for file_name in instruction_files):
+        raise ValueError("instruction_files must be a list of file paths")
+    prompt_parts = [selected_agent["system_prompt"]] if selected_agent.get("system_prompt") else []
+    prompt_parts += [_read_instruction_file(config_path.parent / file_name) for file_name in instruction_files]
+    if not prompt_parts:
+        raise ValueError("Each agent in agent_config.yaml must define system_prompt or instruction_files")
+    system_prompt = "\n\n".join(prompt_parts)
 
     hosted_tools = selected_agent.get("hosted_tools", defaults.get("hosted_tools", []))
     if not isinstance(hosted_tools, list):

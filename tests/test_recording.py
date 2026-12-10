@@ -305,7 +305,7 @@ def test_cli_records_two_executors_sharing_tools_and_one_synthesizer(database, t
     monkeypatch.setitem(sys.modules, "pyfiglet", SimpleNamespace(Figlet=lambda **options: SimpleNamespace(renderText=lambda text: text)))
     monkeypatch.setitem(sys.modules, "dotenv", SimpleNamespace(load_dotenv=lambda: None))
     monkeypatch.setitem(sys.modules, "prompt_toolkit", None)
-    namespace = runpy.run_path(str(Path(__file__).parents[1] / "examples" / "autom8_CLI.py"))
+    namespace = runpy.run_path(str(Path(__file__).parents[1] / "examples" / "multi_agent_cli" / "autom8_CLI.py"))
 
     def local_config(path, agent_id):
         config = load_agent_config(path, agent_id)
