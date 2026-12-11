@@ -1,6 +1,7 @@
 import atexit
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlparse
 
 from .results import ToolResult
 
@@ -254,7 +255,8 @@ def browser_navigate_tool(url: str) -> ToolResult:
     Open a URL in the shared browser page and inspect the resulting page.
 
     Args:
-        url: A complete URL, including its scheme, such as "https://example.com".
+        url: A complete http or https URL, such as "https://example.com". Other schemes,
+            such as file://, are rejected.
 
     Returns:
         On success, an object containing url (the current URL after redirects), title,
@@ -271,6 +273,13 @@ def browser_navigate_tool(url: str) -> ToolResult:
     Use the returned roles and names to choose targets for browser_click or browser_fill.
     A navigation error does not mean the page is unchanged; inspect before retrying.
     """
+    try:
+        url_scheme = urlparse(url).scheme
+    except ValueError:
+        url_scheme = None
+    if url_scheme not in ("http", "https"):
+        result = {"error": f"Invalid URL or unsupported scheme in {url!r}; only http and https URLs are allowed."}
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
     try:
         page = _get_browser_page()
         page.goto(url, wait_until="domcontentloaded")

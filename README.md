@@ -293,7 +293,7 @@ agents:
 
 | Tool name | Arguments | Description |
 | --- | --- | --- |
-| `browser_navigate` | `url: str` | Open a URL and return the page snapshot. |
+| `browser_navigate` | `url: str` | Open an http or https URL and return the page snapshot. Other schemes, such as `file://`, are rejected. |
 | `browser_snapshot` | none | Return the current URL, title, and accessibility tree. |
 | `browser_click` | `selector: str` | Click one matching element and return an updated snapshot. |
 | `browser_fill` | `selector: str`, `value: str` | Fill one matching input and return an updated snapshot. |

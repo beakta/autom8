@@ -1,4 +1,7 @@
 import builtins
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -72,6 +75,14 @@ def test_failed_browser_start_stops_playwright(monkeypatch):
     assert tools._browser_playwright is None
 
 
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "FILE:///etc/passwd", "data:text/html,<p>hi</p>", "javascript:alert(1)", "example.com", "https://[::1"])
+def test_navigate_rejects_non_http_urls_without_starting_browser(url):
+    result = tools.browser_navigate_tool(url)
+    assert result.is_error
+    assert "only http and https" in result.model_output["error"]
+    assert tools._browser_playwright is None
+
+
 @pytest.fixture
 def local_browser_page(tmp_path):
     pytest.importorskip("playwright.sync_api")
@@ -85,15 +96,22 @@ def local_browser_page(tmp_path):
 </form><output aria-live="polite"></output>
 <button>Duplicate</button><button>Duplicate</button>
 </body></html>''', encoding="utf-8")
-    result = tools.browser_navigate_tool(page_path.as_uri())
-    if result.is_error and "Executable doesn't exist" in result.model_output["error"]:
-        pytest.skip("Install Chromium with python -m playwright install chromium")
-    assert not result.is_error, result.model_output
-    return page_path, result
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(tmp_path)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    page_url = f"http://127.0.0.1:{server.server_address[1]}/form.html"
+    try:
+        result = tools.browser_navigate_tool(page_url)
+        if result.is_error and "Executable doesn't exist" in result.model_output["error"]:
+            pytest.skip("Install Chromium with python -m playwright install chromium")
+        assert not result.is_error, result.model_output
+        yield page_url, result
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_form_workflow_reuses_browser_and_can_restart(local_browser_page):
-    page_path, initial_result = local_browser_page
+    page_url, initial_result = local_browser_page
     assert initial_result.model_output["title"] == "Local form"
     assert 'textbox "Email"' in initial_result.model_output["snapshot"]
     original_browser = tools._browser
@@ -109,7 +127,7 @@ def test_form_workflow_reuses_browser_and_can_restart(local_browser_page):
     assert not tools.browser_close_tool().is_error
     assert not tools.browser_close_tool().is_error
     assert tools._browser_page is None
-    restarted = tools.browser_navigate_tool(page_path.as_uri())
+    restarted = tools.browser_navigate_tool(page_url)
     assert not restarted.is_error, restarted.model_output
     assert "reader@example.com" not in restarted.model_output["snapshot"]
 
