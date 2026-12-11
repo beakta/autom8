@@ -1,0 +1,13 @@
+agents:
+  - id: browser_assistant
+    model: openai/gpt-5
+    system_prompt: >-
+      You are Filip's assistant.
+      Complete the user's task using the browser.
+      Close the browser when finished.
+    tool_names:
+      - browser_navigate
+      - browser_snapshot
+      - browser_click
+      - browser_fill
+      - browser_close

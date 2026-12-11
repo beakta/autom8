@@ -17,6 +17,7 @@ It uses LiteLLM's Responses interface for model calls, so models are selected wi
 - [Agent config reference](#agent-config-reference)
 - [MCP tools](#mcp-tools)
 - [Autom8 Built-in tools](#autom8-built-in-tools)
+- [Browser tools](#browser-tools)
 - [Observability](#observability)
 - [Interaction graph](#interaction-graph)
 
@@ -265,6 +266,61 @@ Interactive OAuth login is not supported.
 | `git_diff` | `path: str` | Return `git diff`, optionally limited to one path. |
 | `git_commit` | `message: str` | Create a local git commit. |
 
+
+## Browser tools
+
+Install the optional browser dependency and Chromium:
+
+```bash
+pip install 'autom8[browser]'
+playwright install chromium
+```
+
+Select browser tools using the existing `tool_names` setting:
+
+```yaml
+agents:
+  - id: browser_assistant
+    model: openai/gpt-5
+    system_prompt: Use browser snapshots to inspect pages and identify controls. Close the browser when the task is finished.
+    tool_names:
+      - browser_navigate
+      - browser_snapshot
+      - browser_click
+      - browser_fill
+      - browser_close
+```
+
+| Tool name | Arguments | Description |
+| --- | --- | --- |
+| `browser_navigate` | `url: str` | Open a URL and return the page snapshot. |
+| `browser_snapshot` | none | Return the current URL, title, and accessibility tree. |
+| `browser_click` | `selector: str` | Click one matching element and return an updated snapshot. |
+| `browser_fill` | `selector: str`, `value: str` | Fill one matching input and return an updated snapshot. |
+| `browser_close` | none | Close the browser and discard session state. Safe to call repeatedly. |
+
+Use roles and names from snapshots to construct Playwright selectors, such as `role=button[name="Submit"]` or `role=textbox[name="Email"]`.
+Selectors must match exactly one element. Snapshots contain up to 20,000 characters and report whether they were truncated.
+Dynamic content may appear after an action returns; call `browser_snapshot` again to inspect the latest page state.
+Snapshots cover the active page's accessibility tree; this initial tool set does not provide tab switching, iframe targeting, or screenshot input.
+
+Chromium starts headlessly on the first browser action. All browser tools share one page and session per Python process, including across agents and `invoke()` calls.
+Call browser tools sequentially on the same thread; the synchronous Playwright API cannot run inside an active asyncio event loop.
+Actions time out after 10 seconds and navigation after 30 seconds. An error after an action does not guarantee that the action had no effect.
+
+The agent can call `browser_close` when finished. Applications can guarantee cleanup with a `finally` block:
+
+```python
+from autom8.tools import browser_close_tool
+
+try:
+    result = agent.invoke("Open https://example.com and describe the page")
+finally:
+    browser_close_tool()
+```
+
+Browser state persists until explicitly closed; resetting an agent conversation does not reset the browser.
+Normal Python process exit also attempts cleanup through `atexit`.
 
 ## Observability
 Pass `builtin_tool_decorator` to decorate Autom8's built-in tools. 
