@@ -1,5 +1,7 @@
+import atexit
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlparse
 
 from .results import ToolResult
 
@@ -209,6 +211,220 @@ def git_commit_tool(message: str) -> ToolResult:
     return ToolResult(type="data", values=[], model_output={"status": "success", "message": "Commit created."})
 
 
+
+
+####################
+# BROWSER
+####################
+_browser_playwright = None
+_browser = None
+_browser_page = None
+
+
+def _get_browser_page():
+    global _browser_playwright, _browser, _browser_page
+    if _browser_page is not None and not _browser_page.is_closed() and _browser.is_connected():
+        return _browser_page
+    cleanup_result = browser_close_tool()
+    if cleanup_result.is_error:
+        raise RuntimeError(cleanup_result.model_output["error"])
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as error:
+        raise RuntimeError("Browser tools require pip install 'autom8[browser]' and python -m playwright install chromium.") from error
+    try:
+        _browser_playwright = sync_playwright().start()
+        _browser = _browser_playwright.chromium.launch(headless=True)
+        _browser_page = _browser.new_page()
+        _browser_page.set_default_timeout(10000)
+        _browser_page.set_default_navigation_timeout(30000)
+    except Exception:
+        browser_close_tool()
+        raise
+    return _browser_page
+
+
+def _browser_snapshot(page) -> ToolResult:
+    snapshot = page.locator("body").aria_snapshot()
+    result = {"url": page.url, "title": page.title(), "snapshot": snapshot[:20000], "truncated": len(snapshot) > 20000}
+    return ToolResult(type="data", values=[result], model_output=result)
+
+
+def browser_navigate_tool(url: str) -> ToolResult:
+    """
+    Open a URL in the shared browser page and inspect the resulting page.
+
+    Args:
+        url: A complete http or https URL, such as "https://example.com". Other schemes,
+            such as file://, are rejected.
+
+    Returns:
+        On success, an object containing url (the current URL after redirects), title,
+        snapshot (the page's accessibility tree as text), and truncated (whether the
+        snapshot exceeded the 20,000-character limit). The tree describes content and
+        controls using roles and accessible names, such as button "Submit".
+        On failure, an object containing error and a message explaining what to check.
+
+    Starts headless Chromium on first use. Navigation replaces the current page;
+    cookies and session state are shared by all browser tools and agents in this process
+    until browser_close. Call browser tools sequentially.
+    Waits for the initial HTML document to load, with a 30-second navigation timeout.
+    Dynamic content may still be loading; use browser_snapshot to inspect it again.
+    Use the returned roles and names to choose targets for browser_click or browser_fill.
+    A navigation error does not mean the page is unchanged; inspect before retrying.
+    """
+    try:
+        url_scheme = urlparse(url).scheme
+    except ValueError:
+        url_scheme = None
+    if url_scheme not in ("http", "https"):
+        result = {"error": f"Invalid URL or unsupported scheme in {url!r}; only http and https URLs are allowed."}
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+    try:
+        page = _get_browser_page()
+        page.goto(url, wait_until="domcontentloaded")
+        return _browser_snapshot(page)
+    except Exception as error:
+        result = {"error": str(error), "message": "Navigation or snapshot failed; inspect browser_snapshot before retrying."}
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+
+
+def browser_snapshot_tool() -> ToolResult:
+    """
+    Inspect the current shared browser page without navigating or interacting with it.
+    Takes no arguments. Use this to identify controls, check an action's outcome,
+    or inspect content that loaded after the previous snapshot.
+
+    Returns:
+        On success, an object containing url, title, snapshot (the page's accessibility
+        tree as text, limited to 20,000 characters), and truncated (whether text was cut off).
+        On failure, an object containing error.
+
+    The tree describes content and controls using roles and accessible names.
+    For example, textbox "Email" can be targeted with 'role=textbox[name="Email"]',
+    and button "Submit" with 'role=button[name="Submit"]'. Use names observed in the
+    snapshot; do not invent selectors or assume missing content is absent when truncated.
+    This is structured text, not a screenshot or the page's HTML source. It does not
+    provide iframe contents or switch tabs. It does not wait for all dynamic content.
+    All browser tools share the same page. If no session exists, this starts a blank
+    browser page; use browser_navigate to open a website. Call browser tools sequentially.
+    """
+    try:
+        return _browser_snapshot(_get_browser_page())
+    except Exception as error:
+        result = {"error": str(error)}
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+
+
+def browser_click_tool(selector: str) -> ToolResult:
+    """
+    Click one control in the current shared page, then inspect the resulting page.
+
+    Args:
+        selector: A Playwright selector matching exactly one element. Derive it from
+            an observed snapshot, e.g. 'role=button[name="Submit"]' or
+            'role=link[name="Sign in"]'. CSS selectors also work when attributes are known.
+
+    Returns:
+        On success, an object containing url, title, snapshot (the updated accessibility
+        tree, limited to 20,000 characters), and truncated (whether text was cut off).
+        On failure, an object containing error and a message explaining what to check.
+
+    Navigate to a website before clicking. Waits up to 10 seconds for the target to
+    become actionable. An ambiguous selector fails rather than choosing an element.
+    Inspect the latest snapshot and refine the selector if it matches multiple controls.
+    Clicking may submit a form or navigate. Check the returned snapshot to confirm the
+    outcome; call browser_snapshot again if content is still loading. Links that open
+    another tab do not change the page these tools control.
+    If an error occurs, the click may already have taken effect. Inspect the page before
+    retrying, especially for submissions. Call browser tools sequentially.
+    """
+    try:
+        page = _get_browser_page()
+        page.locator(selector).click()
+        return _browser_snapshot(page)
+    except Exception as error:
+        result = {
+            "error": str(error),
+            "message": "Click or snapshot failed; inspect browser_snapshot before retrying. The click may have taken effect.",
+        }
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+
+
+def browser_fill_tool(selector: str, value: str) -> ToolResult:
+    """
+    Replace the contents of one editable field in the current shared page.
+
+    Args:
+        selector: A Playwright selector matching exactly one input, textarea, or
+            contenteditable element. Derive it from an observed snapshot, e.g.
+            'role=textbox[name="Email"]'. CSS selectors also work when attributes are known.
+        value: The complete text to enter. Replaces existing text; an empty string clears it.
+
+    Returns:
+        On success, an object containing url, title, snapshot (the updated accessibility
+        tree, limited to 20,000 characters), and truncated (whether text was cut off).
+        On failure, an object containing error and a message explaining what to check.
+
+    Navigate to a website before filling fields. Waits up to 10 seconds for the field
+    to become visible, enabled, and editable. An ambiguous selector fails rather than
+    choosing a field; inspect the latest snapshot and refine the selector.
+    Filling triggers input events but does not press Enter or explicitly submit a form.
+    Use browser_click on the submit button when ready. This tool does not select dropdown
+    options, toggle checkboxes, or upload files.
+    If an error occurs, the value may already have been entered. Inspect browser_snapshot
+    before retrying. Call browser tools sequentially.
+    """
+    try:
+        page = _get_browser_page()
+        page.locator(selector).fill(value)
+        return _browser_snapshot(page)
+    except Exception as error:
+        result = {
+            "error": str(error),
+            "message": "Fill or snapshot failed; inspect browser_snapshot before retrying. The value may have been entered.",
+        }
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+
+
+def browser_close_tool() -> ToolResult:
+    """
+    Close the shared browser and discard its cookies, login state, and open pages.
+    Takes no arguments. Call when the browser task is finished and the session is no
+    longer needed. Keep it open when subsequent steps need the same page or login state.
+
+    Returns:
+        On success, {"status": "closed"}, including when no browser was running.
+        On failure, an object containing error; the stored session references are cleared.
+
+    Affects every agent using these browser tools in this Python process. Closing is
+    safe to repeat and does not start a browser. The next browser action starts a fresh
+    session; use browser_navigate to open a website again.
+    Browser sessions remain open across agent invocations and conversation resets until
+    closed. Normal process exit also attempts cleanup. Call browser tools sequentially.
+    """
+    global _browser_playwright, _browser, _browser_page
+    try:
+        try:
+            if _browser is not None:
+                _browser.close()
+        finally:
+            if _browser_playwright is not None:
+                _browser_playwright.stop()
+    except Exception as error:
+        result = {"error": str(error)}
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+    finally:
+        _browser_playwright = None
+        _browser = None
+        _browser_page = None
+    result = {"status": "closed"}
+    return ToolResult(type="data", values=[result], model_output=result)
+
+
+atexit.register(browser_close_tool)
+
+
 TOOL_REGISTRY = {
     # CLI tools
     "read_file": read_file_tool,
@@ -220,4 +436,10 @@ TOOL_REGISTRY = {
     "git_add": git_add_tool,
     "git_diff": git_diff_tool,
     "git_commit": git_commit_tool,
+    # Browser tools (optional Playwright dependency)
+    "browser_navigate": browser_navigate_tool,
+    "browser_snapshot": browser_snapshot_tool,
+    "browser_click": browser_click_tool,
+    "browser_fill": browser_fill_tool,
+    "browser_close": browser_close_tool,
 }
