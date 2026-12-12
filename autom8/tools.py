@@ -1,4 +1,5 @@
 import atexit
+import base64
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
@@ -307,10 +308,34 @@ def browser_snapshot_tool() -> ToolResult:
     This is structured text, not a screenshot or the page's HTML source. It does not
     provide iframe contents or switch tabs. It does not wait for all dynamic content.
     All browser tools share the same page. If no session exists, this starts a blank
-    browser page; use browser_navigate to open a website. Call browser tools sequentially.
+    browser page; use browser_navigate to open a website.
+    Call browser tools sequentially.
     """
     try:
         return _browser_snapshot(_get_browser_page())
+    except Exception as error:
+        result = {"error": str(error)}
+        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+
+
+def browser_screenshot_tool() -> ToolResult:
+    """
+    Capture the visible part of the current shared browser page as an image.
+    Takes no arguments. Use this when the text snapshot is not enough, such as for
+    layout, images, charts, or canvas content. Prefer browser_snapshot for finding
+    controls and reading text; screenshots are much larger.
+
+    Returns:
+        On success, a JPEG image of the viewport. On failure, an object containing error.
+
+    All browser tools share the same page.
+    If no session exists, this starts a blank browser page.
+    Call browser tools sequentially.
+    """
+    try:
+        screenshot = _get_browser_page().screenshot(type="jpeg", quality=70)
+        image_url = "data:image/jpeg;base64," + base64.b64encode(screenshot).decode()
+        return ToolResult(type="image", values=[image_url], model_output=image_url)
     except Exception as error:
         result = {"error": str(error)}
         return ToolResult(type="data", values=[result], model_output=result, is_error=True)
@@ -337,7 +362,8 @@ def browser_click_tool(selector: str) -> ToolResult:
     outcome; call browser_snapshot again if content is still loading. Links that open
     another tab do not change the page these tools control.
     If an error occurs, the click may already have taken effect. Inspect the page before
-    retrying, especially for submissions. Call browser tools sequentially.
+    retrying, especially for submissions.
+    Call browser tools sequentially.
     """
     try:
         page = _get_browser_page()
@@ -373,7 +399,8 @@ def browser_fill_tool(selector: str, value: str) -> ToolResult:
     Use browser_click on the submit button when ready. This tool does not select dropdown
     options, toggle checkboxes, or upload files.
     If an error occurs, the value may already have been entered. Inspect browser_snapshot
-    before retrying. Call browser tools sequentially.
+    before retrying.
+    Call browser tools sequentially.
     """
     try:
         page = _get_browser_page()
@@ -401,7 +428,8 @@ def browser_close_tool() -> ToolResult:
     safe to repeat and does not start a browser. The next browser action starts a fresh
     session; use browser_navigate to open a website again.
     Browser sessions remain open across agent invocations and conversation resets until
-    closed. Normal process exit also attempts cleanup. Call browser tools sequentially.
+    closed. Normal process exit also attempts cleanup.
+    Call browser tools sequentially.
     """
     global _browser_playwright, _browser, _browser_page
     try:
@@ -439,6 +467,7 @@ TOOL_REGISTRY = {
     # Browser tools (optional Playwright dependency)
     "browser_navigate": browser_navigate_tool,
     "browser_snapshot": browser_snapshot_tool,
+    "browser_screenshot": browser_screenshot_tool,
     "browser_click": browser_click_tool,
     "browser_fill": browser_fill_tool,
     "browser_close": browser_close_tool,

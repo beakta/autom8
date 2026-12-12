@@ -292,7 +292,7 @@ class Agent:
                 prompt.append({
                     "type": "function_call_output",
                     "call_id": call["call_id"],
-                    "output": tool_result.to_model_json()
+                    "output": [{"type": "input_image", "image_url": tool_result.model_output}] if str(tool_result.model_output).startswith("data:image/") else tool_result.to_model_json()
                 })
         raise RuntimeError(f"Agent exceeded max_turns ({self.max_turns}) without producing a final answer")
 
