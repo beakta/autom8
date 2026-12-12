@@ -295,6 +295,7 @@ agents:
 | --- | --- | --- |
 | `browser_navigate` | `url: str` | Open an http or https URL and return the page snapshot. Other schemes, such as `file://`, are rejected. |
 | `browser_snapshot` | none | Return the current URL, title, and accessibility tree. |
+| `browser_screenshot` | none | Return a JPEG screenshot of the visible page. Requires a vision-capable model. |
 | `browser_click` | `selector: str` | Click one matching element and return an updated snapshot. |
 | `browser_fill` | `selector: str`, `value: str` | Fill one matching input and return an updated snapshot. |
 | `browser_close` | none | Close the browser and discard session state. Safe to call repeatedly. |

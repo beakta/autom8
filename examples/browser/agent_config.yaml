@@ -1,13 +1,17 @@
 agents:
   - id: browser_assistant
-    model: openai/gpt-5
+    model: xai/grok-4.7
+    # model: openai/gpt-5
     system_prompt: >-
-      You are Filip's assistant.
+      You are a video finder assistant.
+      Find a video that will please the user.
+      Make sure you understands the users needs and desires.
       Complete the user's task using the browser.
       Close the browser when finished.
     tool_names:
       - browser_navigate
       - browser_snapshot
+      - browser_screenshot
       - browser_click
       - browser_fill
       - browser_close

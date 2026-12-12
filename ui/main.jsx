@@ -95,57 +95,6 @@ function Summary({ agentNodes, toolActivity }) {
   </section>;
 }
 
-function attentionItems(agentNodes, toolActivity, runs) {
-  const notOffered = toolActivity.filter(activity => activity.relation === "not_offered")
-    .map(activity => ({ key: `not-offered:${activity.agent_id}:${activity.tool_key}`, level: "Not offered", title: `${activity.agent_id} called a tool it doesn't have`,
-      summary: `${activity.label} · ${plural(activity.calls, "attempt")}`,
-      details: scopeProps => <><p>The model asked for a tool that wasn't offered to it, usually an invented name. Nothing runs; the model gets an "unknown tool" error and can continue.</p>
-        <RecentCalls {...scopeProps} agentId={activity.agent_id} toolKey={activity.tool_key} emptyText="No calls in the latest 100." /></> }));
-  const failing = toolActivity.filter(activity => activity.failures && activity.relation !== "not_offered")
-    .sort((first, second) => second.failures / second.calls - first.failures / first.calls)
-    .map(activity => ({ key: `failing:${activity.agent_id}:${activity.tool_key}`, level: "Failing", title: `${activity.label} is failing`,
-      summary: `${activity.failures} of ${plural(activity.calls, "call")} failed · ${activity.agent_id}`,
-      details: scopeProps => <>{activity.error_types.length > 0 && <p>Errors: <span className="failure">{activity.error_types.join(", ")}</span></p>}
-        <RecentCalls {...scopeProps} agentId={activity.agent_id} toolKey={activity.tool_key} event="tool_call_failed" emptyText="No failed calls in the latest 100." /></> }));
-  const failedRuns = agentNodes.filter(agent => agent.failures)
-    .map(agent => ({ key: `runs:${agent.label}`, level: "Failing", title: `${agent.label} has failed runs`, summary: `${agent.failures} of ${plural(agent.runs, "run")} failed`,
-      details: ({ scope }) => {
-        const selectedRunId = scope().run_id;
-        const recent = runs.filter(run => run.agent_id === agent.label && run.event === "run_failed" && (!selectedRunId || run.id === selectedRunId)).slice(0, 5);
-        return recent.length ? <ul className="compact-list">{recent.map(run => <li key={run.id}><span><strong>{date(run.started_at)}</strong><span className="note"> · {run.model}</span></span>
-          <span className="compact-meta"><span className="failure">{run.error_type || "Unknown error"}</span></span></li>)}</ul> : <p className="note">No failed runs among the latest 200 runs.</p>;
-      } }));
-  const unfinished = toolActivity.filter(activity => activity.unfinished)
-    .map(activity => ({ key: `unfinished:${activity.agent_id}:${activity.tool_key}`, level: "Unfinished", title: `${activity.label} has unfinished calls`,
-      summary: `${plural(activity.unfinished, "call")} by ${activity.agent_id} never finished`,
-      details: scopeProps => <><p>These calls are still running, or the process stopped before they finished.</p>
-        <RecentCalls {...scopeProps} agentId={activity.agent_id} toolKey={activity.tool_key} event="tool_call_started" emptyText="No unfinished calls in the latest 100." /></> }));
-  const unused = agentNodes.map(agent => {
-    const neverUsed = toolActivity.filter(activity => activity.agent_id === agent.label && activity.relation === "has_access");
-    const available = toolActivity.filter(activity => activity.agent_id === agent.label && activity.available_last_observed).length;
-    return neverUsed.length > 0 && { key: `unused:${agent.label}`, level: "Unused", title: `${agent.label} has unused tools`,
-      summary: `${neverUsed.length} of ${plural(available, "available tool")} never called`,
-      details: () => <><p>Offered to {agent.label} but never called in this selection. Removing unused tools keeps the agent focused and limits what it can do.</p>
-        <ul className="chips">{neverUsed.map(activity => <li key={activity.tool_key}>{activity.label}{activity.server && <span className="note"> · {activity.server}</span>}</li>)}</ul></> };
-  }).filter(Boolean);
-  return [...notOffered, ...failing, ...failedRuns, ...unfinished, ...unused];
-}
-
-function Attention({ items, scopeProps }) {
-  const [expanded, setExpanded] = useState(new Set());
-  const toggle = key => setExpanded(current => { const next = new Set(current); next.has(key) ? next.delete(key) : next.add(key); return next; });
-  return <section className="panel attention"><div className="panel-heading"><h2>Needs attention</h2>
-    {items.length > 0 && <span className="count">{items.length}</span>}</div>
-    {items.length ? <ul>{items.map(item => <li key={item.key} className={`attention-item ${item.level.toLowerCase().replace(" ", "-")}`}>
-      <button className="attention-toggle" aria-expanded={expanded.has(item.key)} onClick={() => toggle(item.key)}>
-        <span className={`pill ${item.level.toLowerCase().replace(" ", "-")}`}>{item.level}</span>
-        <span className="attention-text"><strong>{item.title}</strong><span>{item.summary}</span></span>
-        <span className="chevron" aria-hidden="true">›</span></button>
-      {expanded.has(item.key) && <div className="attention-details">{item.details(scopeProps)}</div>}</li>)}</ul> :
-      <p className="empty">All clear: no failures, and every recorded tool was used.</p>}
-  </section>;
-}
-
 const nodeWidth = 190;
 const nodeHeight = 36;
 const rowGap = 12;
@@ -190,11 +139,13 @@ function ActivityMap({ nodes, toolActivity, scopeProps }) {
   columns.forEach(([, column], columnIndex) => column.forEach((node, rowIndex) => positions.set(node.id, {
     x: columnIndex * (nodeWidth + columnGap), y: headerHeight + ((rows - column.length) / 2 + rowIndex) * (nodeHeight + rowGap) })));
   const usageEdges = toolActivity.map(activity => ({ ...activity, id: `${activity.agent_id}:${activity.tool_key}`, source: `agent:${activity.agent_id}`,
-    target: `tool:${activity.tool_key}`, state: activity.failures ? "failing" : activity.relation }));
+    target: `tool:${activity.tool_key}`, state: activity.relation }));
   const serverEdges = toolNodes.filter(tool => tool.server).map(tool => ({ id: `provider:${tool.id}`, source: tool.id, target: `server:${tool.server}`, state: "provided" }));
   const maxCalls = Math.max(...usageEdges.map(edge => edge.calls), 1);
   const focusId = hoveredId || selectedId;
-  const failingTools = new Set(usageEdges.filter(edge => edge.failures).map(edge => edge.target));
+  const toolFailures = new Map();
+  usageEdges.forEach(edge => { const counts = toolFailures.get(edge.target) || { failures: 0, calls: 0 };
+    toolFailures.set(edge.target, { failures: counts.failures + edge.failures, calls: counts.calls + edge.calls }); });
   const path = edge => {
     const source = positions.get(edge.source), target = positions.get(edge.target);
     if (!source || !target) return null;
@@ -203,8 +154,10 @@ function ActivityMap({ nodes, toolActivity, scopeProps }) {
   };
   const select = node => setSelectedId(current => current === node.id ? null : node.id);
   return <section className="panel"><div className="panel-heading"><h2>Map</h2><div className="legend" aria-label="Legend">
-    {[["used", "Used"], ["failing", "Has failures"], ["has_access", "Available, never used"], ["had_access", "No longer available"]].map(([state, label]) =>
-      <span key={state}><svg width="28" height="10" aria-hidden="true"><line className={`map-edge ${state}`} x1="2" y1="5" x2="26" y2="5" /></svg>{label}</span>)}</div></div>
+    {[["used", "Used"], ["has_access", "Available, never used"], ["had_access", "No longer available"]].map(([state, label]) =>
+      <span key={state}><svg width="28" height="10" aria-hidden="true"><line className={`map-edge ${state}`} x1="2" y1="5" x2="26" y2="5" /></svg>{label}</span>)}
+    <span><svg width="18" height="18" className="map-node failing" aria-hidden="true"><g transform="translate(9 9)"><circle r="8" className="map-badge" />
+      <text textAnchor="middle" dominantBaseline="central">!</text></g></svg>Has failures</span></div></div>
     <div className="map-scroll"><svg className="map" viewBox={`-4 0 ${width + 8} ${height}`} style={{ minWidth: Math.min(width, 640) }} role="group" aria-label="Map of agents, tools, and MCP servers">
       {columns.map(([title], columnIndex) => <text key={title} className="map-column" x={columnIndex * (nodeWidth + columnGap)} y="16">{title}</text>)}
       {[...serverEdges, ...usageEdges].map(edge => { const d = path(edge); return d && <path key={edge.id} d={d}
@@ -213,7 +166,8 @@ function ActivityMap({ nodes, toolActivity, scopeProps }) {
       {columns.flatMap(([, column]) => column).map(node => {
         const { x, y } = positions.get(node.id);
         const interactive = node.kind !== "server";
-        const failing = failingTools.has(node.id);
+        const counts = toolFailures.get(node.id);
+        const failing = Boolean(counts?.failures);
         return <g key={node.id} transform={`translate(${x} ${y})`} onMouseEnter={() => setHoveredId(node.id)} onMouseLeave={() => setHoveredId(null)}
           className={`map-node ${["agent", "server"].includes(node.kind) ? node.kind : "tool"}${node.kind === "unknown" ? " unknown" : ""}${failing ? " failing" : ""}${selectedId === node.id ? " selected" : ""}${interactive ? " interactive" : ""}`}
           {...(interactive && { role: "button", tabIndex: 0, "aria-pressed": selectedId === node.id, "aria-label": `${node.label}${failing ? ", has failures" : ""}`,
@@ -223,7 +177,7 @@ function ActivityMap({ nodes, toolActivity, scopeProps }) {
           <rect width={nodeWidth} height={nodeHeight} rx="8" />
           <text x="14" y={nodeHeight / 2} dominantBaseline="central">{truncate(node.label, failing ? 19 : 22)}</text>
           {failing && <g transform={`translate(${nodeWidth - 18} ${nodeHeight / 2})`} aria-hidden="true">
-            <circle r="8" className="map-badge" /><text textAnchor="middle" dominantBaseline="central">!</text></g>}
+            <title>{`${counts.failures} of ${plural(counts.calls, "call")} failed`}</title><circle r="8" className="map-badge" /><text textAnchor="middle" dominantBaseline="central">!</text></g>}
         </g>;
       })}
     </svg></div>
@@ -396,7 +350,6 @@ function App() {
         </div>}
         <div className="workspace" aria-busy={loading}>
           <Summary agentNodes={agentNodes} toolActivity={toolActivity} />
-          {!loading && <Attention items={attentionItems(agentNodes, toolActivity, runs)} scopeProps={scopeProps} />}
           <ActivityMap nodes={data.nodes} toolActivity={toolActivity} scopeProps={scopeProps} />
           <section className="panel call-panel"><div className="panel-heading"><h2>Activity log</h2><span className="note">Latest 100 tool calls</span></div>
             <div className="table-scroll"><table><thead><tr><th>Tool</th><th>Agent</th><th>Outcome</th><th>Duration</th><th>Time</th><th>Run</th></tr></thead>

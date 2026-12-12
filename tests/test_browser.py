@@ -156,3 +156,17 @@ def test_browser_tools_run_through_agent_loop(local_browser_page, monkeypatch):
     assert result.response == "Read the form"
     assert result.tool_calls[0].result.is_error is False
     assert result.results("data")[0]["title"] == "Local form"
+
+
+def test_browser_screenshot_is_sent_to_model_as_image(local_browser_page, monkeypatch):
+    requested_call = {"type": "function_call", "call_id": "1", "name": "browser_screenshot", "arguments": "{}"}
+    responses = iter([SimpleNamespace(output=[requested_call], output_text=""), SimpleNamespace(output=[], output_text="Saw the form")])
+    prompts = []
+    agent = Agent(model="test", tool_registry={"browser_screenshot": tools.browser_screenshot_tool})
+    monkeypatch.setattr(agent, "_execute_llm_call", lambda prompt, *args: prompts.append(list(prompt)) or next(responses))
+    result = agent.invoke("Look at the page")
+    assert result.response == "Saw the form"
+    image_url = result.results("image")[0]
+    assert image_url.startswith("data:image/jpeg;base64,")
+    tool_output = next(item for item in prompts[1] if item.get("type") == "function_call_output")
+    assert tool_output["output"] == [{"type": "input_image", "image_url": image_url}]
