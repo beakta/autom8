@@ -13,7 +13,7 @@ import pytest
 import yaml
 from mcp.types import CallToolResult, ListToolsResult, Tool
 
-from autom8 import Agent, ToolResult, load_agent_config
+from autom8 import Agent, ToolRequest, ToolResult, load_agent_config
 from autom8.mcp_tools import MCPTools, _model_tool_name
 
 SERVER_SCRIPT = Path(__file__).with_name("fixtures") / "mcp_server.py"
@@ -83,7 +83,7 @@ def test_yaml_agent_uses_mcp_and_python_tools_without_api_changes(tmp_path, monk
 
     monkeypatch.setattr("autom8.agent.responses", fake_responses)
     for _ in range(2):
-        result = agent.invoke("Add two and three", on_tool_call=lambda name, arguments: callbacks.append((name, arguments)))
+        result = agent.invoke("Add two and three", on_item=lambda item: callbacks.append((item.name, item.arguments)) if isinstance(item, ToolRequest) else None)
         assert result.response == "5"
         assert result.results("mcp")[0]["structuredContent"]["total"] == 5
         process_id = result.results("mcp")[0]["structuredContent"]["pid"]
@@ -348,11 +348,9 @@ def test_agent_continues_with_python_tools_when_all_servers_fail_and_recovers(mo
     assert {tool["name"] for tool in requests[-1]["tools"]} == {"local", "server__add"}
 
 
-def test_model_requested_retries_keep_tools_and_mcp_recording_identity(fake_mcp_connection, tmp_path, monkeypatch, caplog):
-    import sqlite3
+def test_model_requested_retries_keep_tools_and_mcp_recording_identity(fake_mcp_connection, database, monkeypatch, caplog):
+    from autom8.server import store
 
-    database = tmp_path / "activity.db"
-    monkeypatch.setenv("AUTOM8_DATABASE_PATH", str(database))
     failed_calls = []
 
     async def list_tools(*, params):
@@ -391,10 +389,10 @@ def test_model_requested_retries_keep_tools_and_mcp_recording_identity(fake_mcp_
     assert [call.result.is_error for call in result.tool_calls] == [True, True, False]
     assert "broken/run" in caplog.text
     assert closed == [True]
-    with sqlite3.connect(database) as connection:
-        assert connection.execute("SELECT tool_key, kind, server FROM tool_calls ORDER BY rowid").fetchall() == [
+    with store.read_database(database) as connection:
+        assert [tuple(row) for row in connection.execute("SELECT tool_key, kind, server FROM tool_executions ORDER BY started_at")] == [
             ("mcp:broken:run", "mcp", "broken"), ("mcp:broken:run", "mcp", "broken"), ("mcp:healthy:run", "mcp", "healthy")]
-        assert connection.execute("SELECT COUNT(*) FROM availability WHERE tool_key = 'mcp:broken:run'").fetchone()[0] == 3
+        assert connection.execute("SELECT COUNT(*) FROM tool_offers WHERE tool_key = 'mcp:broken:run'").fetchone()[0] == 3
 
 
 def test_temporary_call_failure_does_not_block_sibling_tools_or_recovery(fake_mcp_connection):

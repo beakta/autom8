@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 from litellm.types.llms.openai import ResponseAPIUsage, ResponsesAPIResponse
 
-from autom8 import Agent, ToolResult
+from autom8 import Agent, Message, Reasoning, ToolCall, ToolRequest, ToolResult
 from autom8.tools import TOOL_REGISTRY
 
 
@@ -126,6 +126,22 @@ def test_invoke_returns_typed_tool_results(monkeypatch):
     assert agent.sessions[0][-2]["output"] == '{"status": "success", "message": "The images will be delivered separately."}'
     assert "/tmp/one.png" not in agent.sessions[0][-2]["output"]
     assert [response_item["type"] for response_item in result.response_items] == ["function_call", "message"]
+
+
+def test_on_item_reports_each_step_in_order(monkeypatch):
+    tool_result = ToolResult(type="data", values=[], model_output="sunny")
+    first_response = SimpleNamespace(output=[{"type": "reasoning", "summary": [{"type": "summary_text", "text": "Check the weather."}]},
+                                             {"type": "reasoning", "summary": []},
+                                             text_response("Let me look.").output[0],
+                                             {"type": "function_call", "call_id": "1", "name": "weather", "arguments": '{"city": "Paris"}'}], output_text="")
+    model_responses = iter([first_response, text_response("It is sunny.")])
+    agent = Agent(model="m", tool_registry={"weather": lambda city: tool_result})
+    monkeypatch.setattr(agent, "_execute_llm_call", lambda prompt, model, response_format: next(model_responses))
+    items = []
+    result = agent.invoke("Weather in Paris?", on_item=items.append)
+    assert items == [Reasoning(text="Check the weather."), Message(text="Let me look."), ToolRequest(name="weather", arguments={"city": "Paris"}),
+                     ToolCall(name="weather", arguments={"city": "Paris"}, result=tool_result), Message(text="It is sunny.")]
+    assert items[3] is result.tool_calls[0]
 
 
 def test_invoke_rejects_invalid_tool_result(monkeypatch):

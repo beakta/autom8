@@ -18,6 +18,11 @@ const status = event => event.replace("tool_call_", "").replace("run_", "").repl
 const money = value => value == null ? "—" : `$${value > 0 && value < 0.01 ? value.toFixed(4) : value.toFixed(2)}`;
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const total = (items, field) => items.reduce((sum, item) => sum + (item[field] || 0), 0);
+const number = value => value == null ? "—" : value.toLocaleString();
+const tokens = item => item.input_tokens == null && item.output_tokens == null ? "—" : `${number(item.input_tokens)} in · ${number(item.output_tokens)} out`;
+const elapsed = run => run.ended_at ? new Date(run.ended_at) - new Date(run.started_at) : null;
+const parsed = value => { if (typeof value !== "string") return value; try { return JSON.parse(value); } catch { return value; } };
+const latestRunsShown = 50;
 const accessLabels = { used: "Used", has_access: "Available, never used", had_access: "No longer available", not_offered: "Not offered" };
 const timeRanges = { all: "All time", hour: "Last hour", today: "Today", week: "Last 7 days", custom: "Custom" };
 const pollingIntervalMs = 2000;
@@ -88,7 +93,7 @@ function Summary({ agentNodes, toolActivity }) {
     ["Runs", runs, failedRuns ? `${failedRuns} failed` : "None failed", failedRuns],
     ["Tool calls", calls, failedCalls ? `${failedCalls} failed (${Math.round(failedCalls / calls * 100)}%)` : "None failed", failedCalls],
     ["Agents", agentNodes.length, `${plural(toolsUsed, "tool")} used`, 0],
-    ["Estimated model cost", <EstimatedCost cost={cost} />, "Recorded model calls", 0],
+    ["Estimated model cost", <EstimatedCost cost={cost} />, `Tokens: ${tokens({ input_tokens: total(agentNodes, "input_tokens"), output_tokens: total(agentNodes, "output_tokens") })}`, 0],
   ];
   return <section className="summary" aria-label="Overview">{cards.map(([label, value, caption, failed]) =>
     <div className="summary-card" key={label}><span>{label}</span><strong>{value}</strong><small className={failed ? "failure" : ""}>{caption}</small></div>)}
@@ -186,20 +191,112 @@ function ActivityMap({ nodes, toolActivity, scopeProps }) {
   </section>;
 }
 
+const Code = ({ value }) => { const content = parsed(value); return <pre className="code-block">{typeof content === "string" ? content : JSON.stringify(content, null, 2)}</pre>; };
+const roleLabels = { system: "Instructions", user: "User", assistant: "Assistant", tool: "Tool result" };
+
+function MessagePart({ part }) {
+  if (part.type === "text") return <p className="message-text">{part.content}</p>;
+  if (part.type === "reasoning") return <p className="message-text reasoning">{part.content || "Reasoning without a summary."}</p>;
+  if (part.type === "tool_call") return <div><span className="note">Calls <strong>{part.name}</strong></span><Code value={part.arguments} /></div>;
+  if (part.type === "tool_call_response") return <Code value={part.response} />;
+  return <Code value={part} />;
+}
+
+const Messages = ({ messages }) => messages?.length ? <div className="messages">{messages.map((message, index) =>
+  <div key={index} className={`message ${message.role}`}><span className="message-role">{message.parts.every(part => part.type === "reasoning") ? "Reasoning" : roleLabels[message.role] || message.role}</span>
+    {message.parts.map((part, partIndex) => <MessagePart key={partIndex} part={part} />)}</div>)}</div> : <p className="note">None.</p>;
+
+const stepLabel = step => step.operation === "chat" ? `Model · ${step.model}` : step.operation === "execute_tool" ? `${step.server ? `${step.server} / ` : ""}${step.tool_name}` :
+  step.operation === "invoke_agent" ? `Agent · ${step.agent_id}` : step.name;
+
+function StepDetails({ step }) {
+  const [details, setDetails] = useState();
+  useEffect(() => {
+    const controller = new AbortController();
+    setDetails(undefined);
+    get(`/api/spans/${step.id}`, {}, controller.signal).then(setDetails).catch(error => { if (error.name !== "AbortError") setDetails(null); });
+    return () => controller.abort();
+  }, [step.id]);
+  if (details === undefined) return <p className="note">Loading step…</p>;
+  if (details === null) return <p className="note">Step details unavailable.</p>;
+  const attributes = details.attributes;
+  const facts = [["Duration", duration(step.duration_ms)], ["Outcome", <Outcome event={step.outcome} />], step.error_type && ["Error", <span className="failure">{step.error_type}</span>]];
+  let content = null;
+  if (step.operation === "chat") {
+    facts.push(["Model", attributes["gen_ai.response.model"] || step.model], ["Tokens", tokens(step)], ["Estimated cost", money(step.cost_usd)],
+      ["Tools offered", (parsed(attributes["autom8.tools"]) || []).map(tool => tool.name).join(", ") || "—"]);
+    content = <><h4>New input</h4><Messages messages={parsed(attributes["gen_ai.input.messages"])} />
+      <h4>Output</h4><Messages messages={parsed(attributes["gen_ai.output.messages"])} /></>;
+  } else if (step.operation === "execute_tool") {
+    facts.push(["Tool", step.tool_name], ["MCP server", step.server || "—"], ["Call ID", attributes["gen_ai.tool.call.id"]]);
+    content = <><h4>Arguments</h4><Code value={attributes["gen_ai.tool.call.arguments"]} /><h4>Result</h4><Code value={attributes["gen_ai.tool.call.result"]} /></>;
+  } else if (step.operation === "invoke_agent") {
+    facts.push(["Agent", step.agent_id], ["Model", step.model], ["Estimated cost", money(step.cost_usd)]);
+    content = <Messages messages={[{ role: "system", parts: parsed(attributes["gen_ai.system_instructions"]) || [] }]} />;
+  }
+  return <div className="step-details" aria-label={`Details for ${stepLabel(step)}`}>
+    <dl className="facts">{facts.filter(Boolean).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    {content}
+    {details.events.filter(event => event.name === "exception").map((event, index) => <div key={index}>
+      <h4 className="failure">{event.attributes["exception.type"]}: {event.attributes["exception.message"]}</h4><pre className="code-block">{event.attributes["exception.stacktrace"]}</pre></div>)}
+    <details><summary>All attributes</summary><Code value={attributes} /></details>
+  </div>;
+}
+
+function Trace({ run, revision }) {
+  const [steps, setSteps] = useState();
+  const [selectedId, setSelectedId] = useState(null);
+  usePolling(signal => get(`/api/runs/${run.id}/spans`, {}, signal).then(setSteps)
+    .catch(error => { if (error.name !== "AbortError") setSteps([]); }), [run.id, revision]);
+  if (!steps) return <p className="note">Loading trace…</p>;
+  if (!steps.length) return <p className="note">No finished steps yet.</p>;
+  const start = Math.min(new Date(run.started_at).getTime(), ...steps.map(step => step.start_ms));
+  const end = Math.max(run.ended_at ? new Date(run.ended_at).getTime() : 0, ...steps.map(step => step.end_ms));
+  const length = Math.max(end - start, 1);
+  const selected = steps.find(step => step.id === selectedId);
+  return <div className="trace">
+    <div className="trace-rows">{steps.map(step => <button key={step.id} aria-pressed={step.id === selectedId}
+      className={`trace-row ${step.operation}${step.outcome === "failed" ? " failed" : ""}`} onClick={() => setSelectedId(current => current === step.id ? null : step.id)}>
+      <span className="trace-label" style={{ paddingLeft: `${step.depth}rem` }}>{stepLabel(step)}</span>
+      <span className="trace-track"><span className="trace-bar" style={{ left: `${(step.start_ms - start) / length * 100}%`, width: `${step.duration_ms / length * 100}%` }} /></span>
+      <span className="trace-duration">{duration(step.duration_ms)}</span></button>)}</div>
+    {selected ? <StepDetails step={selected} /> : <p className="note">Select a step to see its messages, arguments, and result.</p>}
+  </div>;
+}
+
+function Conversation({ conversationId, runId, revision }) {
+  const [runs, setRuns] = useState();
+  usePolling(signal => get(`/api/conversations/${encodeURIComponent(conversationId)}`, {}, signal).then(setRuns)
+    .catch(error => { if (error.name !== "AbortError") setRuns([]); }), [conversationId, revision]);
+  if (!runs) return <p className="note">Loading conversation…</p>;
+  if (!runs.length) return <p className="note">No messages recorded.</p>;
+  return <div className="conversation">{runs.map((run, index) => <section key={run.id} className={`conversation-run${run.id === runId ? " current" : ""}`}>
+    <div className="conversation-run-heading"><span className="note">{date(run.started_at)} · {run.agent_id}{run.id === runId ? " · this run" : ""}</span><Outcome event={run.event} /></div>
+    {index === 0 && run.system_instructions && <details><summary>Instructions</summary><Messages messages={[{ role: "system", parts: run.system_instructions }]} /></details>}
+    <Messages messages={run.requests.flatMap(request => [...request.input, ...request.output])} />
+  </section>)}</div>;
+}
+
 function RunDetails({ graphId, runId, revision, onConversation }) {
   const [run, setRun] = useState();
   const [error, setError] = useState("");
+  const [view, setView] = useState("trace");
   usePolling(signal => {
     return get("/api/runs", { graph_id: graphId, run_id: runId }, signal).then(items => { setRun(items[0] || null); setError(""); })
       .catch(error => { if (error.name !== "AbortError") setError(error.message); });
   }, [graphId, runId, revision]);
   if (error) return <p className="error" role="alert">{error}</p>;
   if (!run) return <p className="empty">{run === undefined ? "Loading run…" : "Run details unavailable."}</p>;
-  return <div className="inline-details"><dl className="facts"><div><dt>Run ID</dt><dd>{run.id}</dd></div><div><dt>Model</dt><dd>{run.model}</dd></div>
-    <div><dt>Outcome</dt><dd><Outcome event={run.event} /></dd></div><div><dt>Estimated model cost</dt><dd><EstimatedCost cost={run} /></dd></div>
+  return <div className="inline-details"><dl className="facts"><div><dt>Run ID</dt><dd>{run.id}</dd></div><div><dt>Agent</dt><dd>{run.agent_id}</dd></div>
+    <div><dt>Model</dt><dd>{run.model}</dd></div><div><dt>Outcome</dt><dd><Outcome event={run.event} /></dd></div>
+    <div><dt>Duration</dt><dd>{duration(elapsed(run))}</dd></div><div><dt>Tokens</dt><dd>{tokens(run)}</dd></div>
+    <div><dt>Estimated model cost</dt><dd><EstimatedCost cost={run} /></dd></div>
     <div><dt>Conversation ID</dt><dd>{run.conversation_id}</dd></div><div><dt>Execution ID</dt><dd>{run.execution_id == null ? "—" : run.execution_id || "(empty ID)"}</dd></div>
     {run.error_type && <div><dt>Error</dt><dd className="failure">{run.error_type}</dd></div>}</dl>
-    <button onClick={() => onConversation(run.conversation_id)}>Filter to this conversation</button></div>;
+    <div className="run-view-actions"><div className="segmented" role="group" aria-label="Run view">{[["trace", "Trace"], ["conversation", "Conversation"]].map(([value, label]) =>
+      <button key={value} aria-pressed={view === value} onClick={() => setView(value)}>{label}</button>)}</div>
+      <button className="ghost" onClick={() => onConversation(run.conversation_id)}>Filter to this conversation</button></div>
+    {view === "trace" ? <Trace run={run} revision={revision} /> : <Conversation conversationId={run.conversation_id} runId={run.id} revision={revision} />}</div>;
 }
 
 function DeleteAllDialog({ dialogRef, onDeleted }) {
@@ -221,7 +318,7 @@ function DeleteAllDialog({ dialogRef, onDeleted }) {
   return <dialog ref={dialogRef} className="confirm-dialog" aria-labelledby="delete-all-title" aria-describedby="delete-all-description"
     onCancel={event => { if (deleting) event.preventDefault(); }} onClose={() => setError("")}>
     <h2 id="delete-all-title">Delete all recorded activity?</h2>
-    <p id="delete-all-description">This permanently removes every run, tool call, and availability record for all projects. This cannot be undone.</p>
+    <p id="delete-all-description">This permanently removes every recorded trace, including runs, tool calls, and messages, for all projects. This cannot be undone.</p>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="dialog-actions"><button autoFocus onClick={() => dialogRef.current.close()} disabled={deleting}>Cancel</button>
       <button className="danger solid" onClick={deleteAll} disabled={deleting}>{deleting ? "Deleting…" : "Delete all"}</button></div>
@@ -239,6 +336,7 @@ function App() {
   const [timeRange, setTimeRange] = useState("all");
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [expandedCallIds, setExpandedCallIds] = useState(new Set());
+  const [expandedRunIds, setExpandedRunIds] = useState(new Set());
   const [runs, setRuns] = useState([]);
   const [data, setData] = useState({ nodes: [], edges: [] });
   const [calls, setCalls] = useState([]);
@@ -273,6 +371,7 @@ function App() {
     setError("");
     setCalls([]);
     setExpandedCallIds(new Set());
+    setExpandedRunIds(new Set());
   }, [graphId, agentId, runId, conversationId, executionId, timeRange, since]);
 
   usePolling(signal => {
@@ -289,7 +388,7 @@ function App() {
     .map(edge => ({ ...edge, label: nodesById.get(edge.target).label, server: nodesById.get(edge.target).server }));
   const agentNodes = data.nodes.filter(node => node.kind === "agent");
   const selectedRun = runs.find(run => run.id === runId);
-  const toggleExpanded = identifier => setExpandedCallIds(current => {
+  const toggleExpanded = (identifier, setExpandedIds = setExpandedCallIds) => setExpandedIds(current => {
     const expanded = new Set(current);
     if (expanded.has(identifier)) expanded.delete(identifier);
     else expanded.add(identifier);
@@ -328,7 +427,7 @@ function App() {
       {error && <div className="error" role="alert">{error}</div>}
       {loaded && !configurations.length ? <div className="welcome"><h2>Your activity starts with a run.</h2>
         <p>Enable recording on an agent and run it. This page updates automatically.</p><pre>agent = Agent.from_config(config, record=True)</pre>
-        <p>Custom tools are recorded automatically. Tool inputs and outputs stay out of the database.</p></div> : <>
+        <p>Custom tools are recorded automatically, including their inputs and outputs.</p></div> : <>
         <div className="toolbar">
           <div className="segmented" role="group" aria-label="Time range">{Object.entries(timeRanges).map(([value, label]) =>
             <button key={value} aria-pressed={timeRange === value} onClick={() => { setTimeRange(value); setRunId(""); }}>{label}</button>)}</div>
@@ -351,6 +450,19 @@ function App() {
         <div className="workspace" aria-busy={loading}>
           <Summary agentNodes={agentNodes} toolActivity={toolActivity} />
           <ActivityMap nodes={data.nodes} toolActivity={toolActivity} scopeProps={scopeProps} />
+          <section className="panel runs-panel"><div className="panel-heading"><h2>Runs</h2><span className="note">Latest {latestRunsShown} runs</span></div>
+            <div className="table-scroll"><table><thead><tr><th>Started</th><th>Agent</th><th>Outcome</th><th>Duration</th><th>Tokens</th><th>Cost</th><th>Run</th></tr></thead>
+              {runs.filter(run => !runId || run.id === runId).slice(0, latestRunsShown).map(run => <tbody key={run.id}><tr><td>{date(run.started_at)}</td><td>{run.agent_id}</td>
+                <td><Outcome event={run.event} />{run.error_type && <small>{run.error_type}</small>}</td><td>{duration(elapsed(run))}</td><td>{tokens(run)}</td>
+                <td>{money(run.cost_usd)}</td>
+                <td><button className="disclosure-button" aria-label={`Trace of run ${run.id}`} aria-expanded={expandedRunIds.has(run.id)}
+                  aria-controls={`run-${run.id}`} onClick={() => toggleExpanded(run.id, setExpandedRunIds)}>
+                  <span className="chevron" aria-hidden="true">›</span>{run.id.slice(0, 8)}</button></td></tr>
+                <tr className="expanded-row" id={`run-${run.id}`} hidden={!expandedRunIds.has(run.id)}><td colSpan={7}>
+                  {expandedRunIds.has(run.id) && <RunDetails graphId={graphId} runId={run.id} revision={revision}
+                    onConversation={conversation => { setConversationId(conversation); setRunId(""); }} />}</td></tr></tbody>)}</table>
+              {!runs.length && <p className="empty">{loading ? "Loading…" : "No runs in this selection."}</p>}</div>
+          </section>
           <section className="panel call-panel"><div className="panel-heading"><h2>Activity log</h2><span className="note">Latest 100 tool calls</span></div>
             <div className="table-scroll"><table><thead><tr><th>Tool</th><th>Agent</th><th>Outcome</th><th>Duration</th><th>Time</th><th>Run</th></tr></thead>
               {calls.map(call => <tbody key={call.id}><tr className="call-summary"><td>{call.server ? <span className="note">{call.server} / </span> : ""}{call.name}</td>
