@@ -21,6 +21,25 @@ class ToolResult:
 
 
 @dataclass
+class Message:
+    """Text the model wrote for the user, including the final answer."""
+    text: str
+
+
+@dataclass
+class Reasoning:
+    """A reasoning summary returned by the model."""
+    text: str
+
+
+@dataclass
+class ToolRequest:
+    """A tool the model asked for, reported before it runs."""
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass
 class ToolCall:
     name: str
     arguments: dict[str, Any]

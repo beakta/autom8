@@ -22,7 +22,7 @@ try:
 except Exception:  # pragma: no cover - optional dependency
     terminal_input = None
 
-from autom8 import Agent, load_agent_config
+from autom8 import Agent, ToolRequest, load_agent_config
 
 USER_COLOR = "\u001b[94m"
 ASSISTANT_COLOR = "\u001b[93m"
@@ -30,6 +30,11 @@ RESET_COLOR = "\u001b[0m"
 
 
 EXECUTION_ID = time_ns() // 1_000_000
+
+def print_tool_request(item):
+    if isinstance(item, ToolRequest):
+        print(f"\nCalling {item.name}: {item.arguments}")
+
 
 def main() -> None:
     mcp_logger = logging.getLogger("autom8.mcp")
@@ -64,7 +69,7 @@ def main() -> None:
             executor_answers = []
             for executor in executors:
                 print(f"\n{executor.agent_id} is investigating…")
-                result = executor.invoke(user_input, on_tool_call=lambda name, arguments: print(f"\nCalling {name}: {arguments}"))
+                result = executor.invoke(user_input, on_item=print_tool_request)
                 executor_answers.append(f"{executor.agent_id}:\n{result.response}")
             synthesis_prompt = f"Original question:\n{user_input}\n\nIndependent executor answers:\n" + "\n\n".join(executor_answers)
             result = synthesizer.invoke(synthesis_prompt)

@@ -27,7 +27,7 @@ python examples/multi_agent_cli/autom8_CLI.py
 
 
 ## Interaction graph UI
-The recorder is in `autom8/recording.py`, the read-only FastAPI server is in `autom8/ui.py`, and the React source is in `ui/`.
+Agents send traces through `autom8/tracing.py`; the FastAPI server that receives and serves them is in `autom8/server/` (`app.py` for the endpoints, `store.py` for SQLite), and the React source is in `ui/`.
 Install the optional server dependencies with `pip install -e '.[ui]'` and the frontend dependencies:
 ```bash
 npm --prefix ui ci

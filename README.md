@@ -323,6 +323,24 @@ finally:
 Browser state persists until explicitly closed; resetting an agent conversation does not reset the browser.
 Normal Python process exit also attempts cleanup through `atexit`.
 
+## Progress
+
+Pass `on_item` to `invoke()` to see each step while the agent works. It receives, in order:
+`Reasoning` (a reasoning summary), `Message` (text for the user, including the final answer),
+`ToolRequest` (a tool about to run), and `ToolCall` (the finished call with its result, as in `result.tool_calls`).
+
+```python
+from autom8 import Message, ToolRequest
+
+def print_item(item):
+    if isinstance(item, Message):
+        print(f"Assistant: {item.text}")
+    elif isinstance(item, ToolRequest):
+        print(f"Calling {item.name}: {item.arguments}")
+
+result = agent.invoke("Check the headlines on omni.se", on_item=print_item)
+```
+
 ## Observability
 Pass `builtin_tool_decorator` to decorate Autom8's built-in tools. 
 
@@ -343,7 +361,9 @@ agent = Agent.from_config(load_agent_config("agents.yaml"), record=True)
 agent = Agent(model="openai/gpt-5", record=True, graph_id="my-project", agent_id="researcher")
 ```
 
-`record` defaults to `False`: no database or recordings are created unless enabled.
+`record` defaults to `False`: nothing is traced unless enabled.
+Recorded agents send OpenTelemetry traces to the autom8 UI, so start `autom8 ui` first (see below).
+Set `AUTOM8_OTLP_ENDPOINT` to send them elsewhere; it defaults to `http://127.0.0.1:8000/v1/traces`.
 Pass the same optional `execution_id` to participating agents to group their runs across agents and conversations:
 
 ```python
@@ -356,14 +376,14 @@ reviewer = Agent.from_config(load_agent_config("agents.yaml", "reviewer"), recor
 Callers choose the ID and its scope. The CLI example generates one Unix-millisecond timestamp for all agents per launch.
 Use the Execution ID filter under More filters to inspect one execution. Existing recordings have no execution ID and remain visible under All executions.
 
-When enabled, Autom8 automatically records runs, tools available for each model request, and tool-call outcomes and durations.
+When enabled, each `invoke()` becomes a trace: a run span with a span for every model request and tool call, following the OpenTelemetry GenAI conventions.
+Spans include instructions, new messages, model output, token usage, cost, the tools offered, and tool arguments and results; inline images are replaced by a size placeholder.
 Built-in and custom Python tools require no changes or decorators; MCP tools retain their server and original tool names.
-Hosted tools are not recorded because providers such as OpenAI do not report them consistently.
-Prompts, instructions, tool arguments, results, credentials, and exception messages are not stored.
-Run costs cover model calls only. Calls and runs without a terminal record are shown as unfinished.
-If SQLite recording fails, Autom8 logs a warning and continues with recording disabled for that agent.
+Hosted tools are not recorded as tool calls because providers such as OpenAI do not report them consistently.
+Run costs cover model calls only. A run is shown as unfinished until its run span arrives.
+If the endpoint cannot be reached, Autom8 logs one warning, drops the traces, and the agent continues.
 
-Records are stored in `~/.autom8/autom8.db` by default.
+The UI stores the traces it receives in `~/.autom8/autom8.db` by default.
 Set the `AUTOM8_DATABASE_PATH` environment variable to use another database; `~` is expanded automatically.
 Each YAML file has its own graph, scoped by its resolved path unless you set a stable top-level `graph_id`:
 
@@ -390,19 +410,21 @@ pip install -e '.[ui]'
 npm --prefix ui ci
 ```
 
-Start the React frontend and read-only API together:
+Start the React frontend and the API, which also receives traces, together:
 
 ```bash
 autom8 ui
 ```
 
 Open `http://localhost:5173`. The frontend proxies `/api` requests to the API on port 8000. Ctrl+C stops both servers.
-The API binds to localhost and reads the database without loading agent configurations or running tools.
+The API binds to localhost and accepts OTLP/protobuf traces at `/v1/traces`, from autom8 agents or any other OpenTelemetry source.
 Use `autom8 ui --database /path/to/autom8.db` to select another database.
 Use `--port` to change the API port; the frontend proxy follows it automatically.
 The page starts with an overview of runs, tool calls, failures, and model cost, followed by Needs attention:
 failing tools and runs, calls that never finished, and tools an agent can use but never called. Expand an item to see its details in place.
 The map shows which agents use which tools and which MCP servers provide them; select an agent or tool to see its details under the map.
+Runs lists the latest runs with duration, tokens, and cost. Expand a run to see its trace: every model request and tool call on a timeline, with nested agents indented.
+Select a step to see its messages, arguments, result, and any exception. The Conversation tab shows the whole conversation the run belongs to.
 Choose the project in the header, then filter by time, agent, execution, conversation ID, or run.
 The activity log lists the latest tool calls; expand a call’s run entry to inspect its run.
 Available means the agent was offered the tool in its most recent recorded request within the selection, not a live permission check.

@@ -1,28 +1,29 @@
-from contextlib import closing
 import json
-import sqlite3
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
-from autom8 import Agent, ToolResult, load_agent_config
-from autom8.recording import RUN_COMPLETED, RUN_FAILED, TOOL_CALL_COMPLETED, TOOL_CALL_FAILED, TOOL_CALL_STARTED, SQLiteRecorder
+from autom8 import Agent, ToolRequest, ToolResult, load_agent_config
+from autom8.server import store
+from autom8.server.store import RUN_COMPLETED, RUN_FAILED, RUN_STARTED, TOOL_CALL_COMPLETED, TOOL_CALL_FAILED
 from autom8.tools import TOOL_REGISTRY
 
-
-@pytest.fixture
-def database(tmp_path, monkeypatch):
-    path = tmp_path / "activity" / "autom8.db"
-    monkeypatch.setenv("AUTOM8_DATABASE_PATH", str(path))
-    return path
+VIEWS = {"runs": "agent_runs ORDER BY started_at", "tool_calls": "tool_executions ORDER BY started_at",
+         "availability": "tool_offers ORDER BY request_started"}
 
 
 def rows(database, table):
-    with closing(sqlite3.connect(database)) as connection:
-        connection.row_factory = sqlite3.Row
-        return [dict(row) for row in connection.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+    with store.read_database(database) as connection:
+        return [] if connection is None else [dict(row) for row in connection.execute(f"SELECT * FROM {VIEWS[table]}")]
+
+
+def span_attributes(database, operation):
+    with store.read_database(database) as connection:
+        return [json.loads(row["attributes"]) for row in connection.execute(
+            f"SELECT attributes FROM spans WHERE {store.OPERATION} = ? ORDER BY start_time_unix_nano", (operation,))]
 
 
 def response(*items):
@@ -80,7 +81,7 @@ def test_execution_id_groups_agents_and_survives_conversation_resets(database, m
     assert len({run["conversation_id"] for run in runs}) == 3
 
 
-def test_records_custom_tools_without_changing_them_or_storing_payloads(database, monkeypatch):
+def test_records_custom_tools_without_changing_them(database, monkeypatch):
     def custom(query):
         return ToolResult(type="data", values=["private output"], model_output="private result")
 
@@ -90,15 +91,34 @@ def test_records_custom_tools_without_changing_them_or_storing_payloads(database
     result = agent.invoke("private prompt")
     assert result.results("data") == ["private output"]
     run = rows(database, "runs")[0]
-    assert (run["graph_id"], run["agent_id"], run["event"], run["request_count"]) == ("project", "researcher", RUN_COMPLETED, 2)
+    assert (run["graph_id"], run["agent_id"], run["event"]) == ("project", "researcher", RUN_COMPLETED)
     assert run["cost_usd"] == pytest.approx(0.02)
     call = rows(database, "tool_calls")[0]
     assert call["event"] == TOOL_CALL_COMPLETED
     assert call["duration_ms"] >= 0
     assert call["tool_key"] == "python:custom"
     assert len(rows(database, "availability")) == 2
-    for table in ("runs", "tool_calls", "availability"):
-        assert "private" not in str(rows(database, table))
+
+
+def test_spans_carry_content_with_new_messages_only_and_without_inline_images(database, monkeypatch):
+    image = "data:image/png;base64," + "A" * 4096
+    responses = iter([response(tool_request()), response({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Answer"}]})])
+    monkeypatch.setattr("autom8.agent.responses", lambda **request: next(responses))
+    agent = Agent(model="m", system_prompt="System", record=True,
+                  tool_registry={"custom": lambda query: ToolResult(type="image", values=[image], model_output=image)})
+    agent.invoke("Question")
+    first_request, second_request = span_attributes(database, "chat")
+    assert json.loads(first_request["gen_ai.input.messages"]) == [{"role": "user", "parts": [{"type": "text", "content": "Question"}]}]
+    assert json.loads(first_request["gen_ai.output.messages"])[0]["parts"][0] == {"type": "tool_call", "id": "call-1", "name": "custom",
+                                                                                   "arguments": '{"query": "private input"}'}
+    assert [message["role"] for message in json.loads(second_request["gen_ai.input.messages"])] == ["tool"]
+    assert json.loads(second_request["gen_ai.output.messages"]) == [{"role": "assistant", "parts": [{"type": "text", "content": "Answer"}]}]
+    tool_call = span_attributes(database, "execute_tool")[0]
+    assert json.loads(tool_call["gen_ai.tool.call.arguments"]) == {"query": "private input"}
+    assert json.loads(tool_call["gen_ai.tool.call.result"])["model_output"] == "[image: 3 KB]"
+    assert json.loads(span_attributes(database, "invoke_agent")[0]["gen_ai.system_instructions"]) == [{"type": "text", "content": "System"}]
+    with store.read_database(database) as connection:
+        assert "AAAA" not in str([tuple(row) for row in connection.execute("SELECT * FROM spans")])
 
 
 @pytest.mark.parametrize("tool_name, arguments", [
@@ -167,14 +187,15 @@ def test_failures_before_tool_execution_fail_the_run_without_a_tool_call(databas
     def custom(query):
         raise AssertionError("tool must not run")
 
-    def callback(name, arguments):
-        raise RuntimeError("private callback error")
+    def callback(item):
+        if isinstance(item, ToolRequest):
+            raise RuntimeError("private callback error")
 
     arguments = "{" if failure == "invalid_arguments" else '{"query": "private input"}'
     monkeypatch.setattr("autom8.agent.responses", lambda **request: response(tool_request(arguments=arguments)))
     agent = Agent(model="m", tool_registry={"custom": custom}, record=True)
     with pytest.raises((ValueError, RuntimeError)):
-        agent.invoke("Q", on_tool_call=callback if failure == "callback" else None)
+        agent.invoke("Q", on_item=callback if failure == "callback" else None)
     run = rows(database, "runs")[0]
     assert run["event"] == RUN_FAILED
     assert run["error_type"] == ("JSONDecodeError" if failure == "invalid_arguments" else "RuntimeError")
@@ -182,14 +203,16 @@ def test_failures_before_tool_execution_fail_the_run_without_a_tool_call(databas
     assert not rows(database, "tool_calls")
 
 
-def test_model_failure_is_recorded(database, monkeypatch):
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+def test_model_failure_and_interrupt_are_recorded(database, monkeypatch, error):
     def fail(**request):
-        raise RuntimeError("provider failure")
+        raise error("provider failure")
 
     monkeypatch.setattr("autom8.agent.responses", fail)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(error):
         Agent(model="m", tool_registry={}, record=True).invoke("Q")
-    assert rows(database, "runs")[0]["event"] == RUN_FAILED
+    run = rows(database, "runs")[0]
+    assert (run["event"], run["error_type"]) == (RUN_FAILED, error.__name__)
     assert not rows(database, "tool_calls")
 
 
@@ -212,34 +235,83 @@ def test_later_model_failure_preserves_current_run_cost(database, monkeypatch):
     assert run["cost_usd"] == pytest.approx(0.02)
 
 
-def test_database_failure_does_not_break_agent(database, monkeypatch, caplog):
-    database.parent.write_text("not a directory")
+@pytest.mark.parametrize("value", ["tuple keys", "circular"])
+def test_tool_values_json_cannot_represent_never_fail_a_recorded_run(database, monkeypatch, value):
+    values = [{(1, 2): "tuple key"}] if value == "tuple keys" else []
+    if value == "circular":
+        values.append(values)
+    responses = iter([response(tool_request()), response()])
+    monkeypatch.setattr("autom8.agent.responses", lambda **request: next(responses))
+    agent = Agent(model="m", tool_registry={"custom": lambda query: ToolResult(type="data", values=values, model_output="done")}, record=True)
+    assert agent.invoke("Q").results("data") == values
+    assert "done" in span_attributes(database, "execute_tool")[0]["gen_ai.tool.call.result"]
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectError("refused"), httpx.Response(503)])
+def test_unreachable_trace_endpoint_does_not_break_agent_and_warns_once(trace_endpoint, monkeypatch, caplog, failure):
+    def receive(request):
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    trace_endpoint(receive)
     monkeypatch.setattr("autom8.agent.responses", lambda **request: response())
     agent = Agent(model="m", tool_registry={}, record=True)
     assert agent.invoke("Q").response == "private answer"
     assert agent.invoke("Q again").response == "private answer"
-    assert caplog.text.count("will continue without recording") == 1
+    assert caplog.text.count("cannot send traces") == 1
 
 
-def test_reused_provider_call_ids_and_failed_writes_do_not_stop_recording(database, monkeypatch, caplog):
+def test_mcp_binary_content_is_replaced_by_a_placeholder_in_traces(database, monkeypatch):
+    payload = "B" * 8192
+    raw_result = {"content": [{"type": "image", "mimeType": "image/png", "data": payload}, {"type": "audio", "mimeType": "audio/wav", "data": payload},
+                              {"type": "resource", "resource": {"uri": "file:///report.pdf", "mimeType": "application/pdf", "blob": payload}}],
+                  "structuredContent": {"data": "kept"}}
+    responses = iter([response(tool_request()), response()])
+    monkeypatch.setattr("autom8.agent.responses", lambda **request: next(responses))
+    agent = Agent(model="m", tool_registry={"custom": lambda query: ToolResult(type="mcp", values=[raw_result], model_output="done")}, record=True)
+    assert agent.invoke("Q").results("mcp") == [raw_result]
+    recorded_value, = json.loads(span_attributes(database, "execute_tool")[0]["gen_ai.tool.call.result"])["values"]
+    image, audio, resource = recorded_value["content"]
+    assert (image["data"], audio["data"], resource["resource"]["blob"]) == ("[image/png: 6 KB]", "[audio/wav: 6 KB]", "[application/pdf: 6 KB]")
+    assert recorded_value["structuredContent"] == {"data": "kept"}
+    with store.read_database(database) as connection:
+        assert "BBBB" not in str([tuple(row) for row in connection.execute("SELECT * FROM spans")])
+
+
+def test_images_inside_serialized_tool_outputs_are_not_stored(database, monkeypatch):
+    image = "data:image/png;base64," + "A" * 4096
+    responses = iter([response(tool_request()), response()])
+    monkeypatch.setattr("autom8.agent.responses", lambda **request: next(responses))
+    agent = Agent(model="m", record=True, tool_registry={"custom": lambda query: ToolResult(type="data", values=[], model_output={"screenshot": image})})
+    agent.invoke("Q")
+    tool_output, = json.loads(span_attributes(database, "chat")[1]["gen_ai.input.messages"])[0]["parts"]
+    assert json.loads(tool_output["response"]) == {"screenshot": "[image: 3 KB]"}
+    with store.read_database(database) as connection:
+        assert "AAAA" not in str([tuple(row) for row in connection.execute("SELECT * FROM spans")])
+
+
+def test_recording_accepts_tool_values_that_are_not_json(database, monkeypatch):
+    import threading
+
+    values = [Path("/tmp/result"), threading.Lock()]
+    responses = iter([response(tool_request()), response()])
+    monkeypatch.setattr("autom8.agent.responses", lambda **request: next(responses))
+    agent = Agent(model="m", tool_registry={"custom": lambda query: ToolResult(type="paths", values=values, model_output="done")}, record=True)
+    assert agent.invoke("Q").results("paths") == values
+    recorded_result = json.loads(span_attributes(database, "execute_tool")[0]["gen_ai.tool.call.result"])
+    assert recorded_result["values"] == [repr(value) for value in values]
+    assert recorded_result["model_output"] == "done"
+
+
+def test_reused_provider_call_ids_are_recorded_separately(database, monkeypatch):
     def custom(query):
         return ToolResult(type="data", values=[], model_output="result")
 
     responses = iter([response(tool_request()), response(tool_request()), response()])
     monkeypatch.setattr("autom8.agent.responses", lambda **request: next(responses))
-    agent = Agent(model="m", tool_registry={"custom": custom}, record=True)
-    agent._recorder.start_tool_call("missing-run", "call-0", {"key": "python:custom", "name": "custom", "kind": "python"})
-    agent.invoke("Q")
-    assert "could not record an event" in caplog.text
+    Agent(model="m", tool_registry={"custom": custom}, record=True).invoke("Q")
     assert [(call["call_id"], call["event"]) for call in rows(database, "tool_calls")] == [("call-1", TOOL_CALL_COMPLETED)] * 2
-
-
-def test_skipped_run_insert_does_not_break_the_agent(database, monkeypatch):
-    monkeypatch.setattr("autom8.agent.responses", lambda **request: response())
-    agent = Agent(model="m", tool_registry={}, record=True)
-    monkeypatch.setattr(agent._recorder, "start_run", lambda *arguments: "skipped-run")
-    assert agent.invoke("Q").response == "private answer"
-    assert not rows(database, "availability")
 
 
 def test_run_failing_before_the_model_call_keeps_its_conversation(database, monkeypatch):
@@ -351,12 +423,22 @@ def test_cli_records_two_executors_sharing_tools_and_one_synthesizer(database, t
     assert {call["run_id"] for call in calls} == {run["id"] for run in runs[:2]}
 
 
-def test_unfinished_call_survives_reopening_database(database):
-    recorder = SQLiteRecorder()
-    run_id = recorder.start_run("project", "Project", "a", "conversation", 0, "m")
-    recorder.start_tool_call(run_id, "call", {"key": "python:custom", "name": "custom", "kind": "python"})
-    assert rows(database, "tool_calls")[0]["event"] == TOOL_CALL_STARTED
-    assert rows(database, "tool_calls")[0]["ended_at"] is None
+def test_run_in_progress_is_shown_from_its_finished_steps(database, monkeypatch):
+    observed_runs = []
+
+    def custom(query):
+        observed_runs.extend(rows(database, "runs"))
+        return ToolResult(type="data", values=[], model_output="result")
+
+    responses = iter([response(tool_request()), response()])
+    monkeypatch.setattr("autom8.agent.responses", lambda **request: next(responses))
+    Agent(model="m", tool_registry={"custom": custom}, record=True, graph_id="project", agent_id="researcher").invoke("Q")
+    in_progress, = observed_runs
+    assert (in_progress["graph_id"], in_progress["agent_id"], in_progress["event"]) == ("project", "researcher", RUN_STARTED)
+    assert (in_progress["ended_at"], in_progress["cost_usd"]) == (None, None)
+    finished, = rows(database, "runs")
+    assert (finished["id"], finished["event"]) == (in_progress["id"], RUN_COMPLETED)
+    assert finished["started_at"] <= in_progress["started_at"]
 
 
 def test_yaml_graph_identity_is_stable_when_moved_and_separates_configurations(database, tmp_path, monkeypatch):
