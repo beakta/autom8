@@ -21,7 +21,7 @@ def print_item(item) -> None:
 def main() -> None:
     load_dotenv()
     config_path = Path(__file__).with_name("agent_config.yaml")
-    agent = Agent.from_config(load_agent_config(str(config_path)), record=True)
+    agent = Agent.from_config(load_agent_config(str(config_path)), record=False)
     print("Browser assistant. Type quit to exit.")
     try:
         while True:

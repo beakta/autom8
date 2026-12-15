@@ -235,7 +235,8 @@ def _get_browser_page():
         raise RuntimeError("Browser tools require pip install 'autom8[browser]' and python -m playwright install chromium.") from error
     try:
         _browser_playwright = sync_playwright().start()
-        _browser = _browser_playwright.chromium.launch(headless=True)
+        # _browser = _browser_playwright.chromium.launch(headless=True)
+        _browser = _browser_playwright.chromium.launch(headless=False)
         _browser_page = _browser.new_page()
         _browser_page.set_default_timeout(10000)
         _browser_page.set_default_navigation_timeout(30000)

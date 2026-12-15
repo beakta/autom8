@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Performance Intelligence</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <nav class="sidebar">
+    <div class="brand">Performance<br>Intelligence</div>
+    <div class="nav-section">Observability</div>
+    <div class="stage-item" id="stage-item-1"><span class="stage-step">1</span>Monitor</div>
+    <div class="nav-section engine">Our engine</div>
+    <div class="stage-item" id="stage-item-2"><span class="stage-step">2</span>Explain</div>
+    <div class="stage-item" id="stage-item-3"><span class="stage-step">3</span>Improve</div>
+    <div class="settings-item" id="open-settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</div>
+  </nav>
+
+  <div class="app">
+    <header class="topbar">
+      <span class="breadcrumb">Order-to-cash <span class="muted">/</span> <strong>validation-agent</strong></span>
+      <button class="link reset" id="reset">Reset</button>
+    </header>
+
+    <main class="workspace">
+      <p class="title-note" id="title-note"></p>
+
+      <section class="flow" id="flow">
+        <div class="queue">
+          <div class="node-label">Incoming orders</div>
+          <div class="queue-count" id="queue-count"></div>
+          <div class="queue-list" id="queue-list"></div>
+        </div>
+
+        <div class="graph" id="graph">
+          <svg class="edges" id="edges"></svg>
+          <div class="agent-node" id="agent-node">
+            <div class="node-label agent-label"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V4"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="13" r="1.3" class="fill"/><circle cx="15" cy="13" r="1.3" class="fill"/></svg>Agent</div>
+            <strong>validation-agent</strong>
+            <div class="muted small" id="agent-model"></div>
+          </div>
+          <div class="tool-table" id="tools"></div>
+        </div>
+
+        <div class="bins">
+          <div class="node-label">Outcome</div>
+          <div class="bin" id="bin-approved">
+            <div class="bin-header"><span>Auto-approved</span><span class="bin-count" id="count-approved">0</span></div>
+            <div class="bin-bar"><span class="segment approve" id="bar-approved"></span></div>
+            <div class="bin-split muted" id="note-approved"></div>
+          </div>
+          <div class="bin" id="bin-human">
+            <div class="bin-header"><span>Sent to a human</span><span class="bin-count" id="count-human">0</span></div>
+            <div class="bin-bar"><span class="segment risky" id="bar-risky"></span><span class="segment wasted" id="bar-wasted"></span><span class="segment pending" id="bar-pending"></span></div>
+            <div class="bin-split" id="human-split"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="stages">
+        <article class="stage-card" id="stage-card-1"></article>
+        <article class="stage-card" id="stage-card-2"></article>
+        <article class="stage-card" id="stage-card-3"></article>
+      </section>
+
+      <section class="raw-panel" id="raw-panel">
+        <div class="raw-header"><span>Raw event log</span></div>
+        <div class="raw-log" id="raw-log"></div>
+      </section>
+    </main>
+  </div>
+
+  <aside id="drawer" hidden>
+    <div class="drawer-header">
+      <div><h3 id="drawer-title"></h3><p class="muted" id="drawer-subtitle"></p></div>
+      <button class="link" id="close-drawer">Close &times;</button>
+    </div>
+    <div id="drawer-body"></div>
+  </aside>
+
+  <div class="backdrop" id="settings-backdrop" hidden>
+    <div class="modal settings">
+      <h3>Settings</h3>
+      <div class="setting-row">
+        <div><div class="setting-name">Replay speed</div><div class="muted small">How fast recorded runs are played back</div></div>
+        <div class="segmented" id="speed-options">
+          <button data-speed="0.5">0.5&times;</button><button data-speed="1">1&times;</button><button data-speed="2">2&times;</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div><div class="setting-name">Raw event log</div><div class="muted small">Show the JSON events below the stages</div></div>
+        <label class="switch"><input type="checkbox" id="toggle-raw" checked><span></span></label>
+      </div>
+      <div class="setting-row info">
+        <div class="setting-name">Recorded data</div>
+        <dl id="settings-info"></dl>
+      </div>
+      <div class="modal-actions"><button class="primary" id="close-settings">Done</button></div>
+    </div>
+  </div>
+
+  <div id="modal-backdrop" hidden>
+    <div class="modal">
+      <h3>Deploy to production</h3>
+      <p class="muted">validation-agent &middot; agents.yaml</p>
+      <pre id="config-diff"></pre>
+      <div class="modal-actions"><button class="secondary" id="cancel-deploy">Cancel</button><button class="primary" id="confirm-deploy">Deploy</button></div>
+    </div>
+  </div>
+
+  <script src="results.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
