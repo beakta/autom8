@@ -73,6 +73,7 @@ svg .fill { fill: currentColor; stroke: none; }
 .edge.idle { stroke: #c8c8c8; stroke-dasharray: 3 4; }
 .edge.off { stroke: #dddddd; stroke-dasharray: 1 5; }
 .edge.removed { stroke: var(--red); stroke-dasharray: 5 4; }
+.edge.added { stroke: var(--green); }
 .edge.pulse { stroke: var(--ink); }
 .agent-node { position: relative; border: 1px solid #b9b9b9; background: #f4f4f4; border-radius: 8px; padding: 10px 12px; }
 .agent-node strong { display: block; font-size: 13px; }
@@ -92,6 +93,12 @@ svg .fill { fill: currentColor; stroke: none; }
 .tool-row.off { opacity: 0.4; }
 .tool-row.removed .tool-node { border: 1.5px solid var(--red); background: var(--red-soft); color: var(--red); text-decoration: line-through; }
 .tool-row.removed .num { color: var(--red); }
+.tool-row.added .tool-node { border: 1.5px solid var(--green); background: var(--green-soft); }
+.tool-row.pinned .tool-node { position: relative; overflow: visible; border: 1.5px solid #2f5fd0; }
+.tool-row.pinned .tool-node::after { content: "Pinned"; position: absolute; top: -7px; right: 8px; padding: 0 4px; background: #fff; color: #2f5fd0;
+                                     font-size: 9px; font-weight: 600; line-height: 12px; text-transform: uppercase; letter-spacing: 0.06em; text-decoration: none; }
+.tool-row.pinned.removed .tool-node { border-color: var(--red); }
+.tool-row.pinned.removed .tool-node::after { color: var(--red); }
 .tool-row.toggleable .tool-node { cursor: pointer; }
 .tool-row.toggleable .tool-node:hover { border-color: var(--ink); }
 
@@ -135,6 +142,8 @@ svg .fill { fill: currentColor; stroke: none; }
 .finding { font-size: 14px; line-height: 1.4; border-radius: 8px; padding: 10px 12px; }
 .finding.bad { background: var(--red-soft); color: var(--ink); }
 .finding.good { background: var(--green-soft); color: var(--ink); }
+.finding.neutral { background: #f1f1f1; color: var(--ink); }
+.next-cycle { margin-top: 12px; }
 .recommendation { margin-top: 10px; display: flex; align-items: baseline; gap: 10px; font-size: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
 .recommendation-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 .placeholder-text { color: var(--muted); font-size: 13px; }

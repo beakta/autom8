@@ -30,9 +30,10 @@ TOOL_LABELS = {
     "fraud_risk_score": "Fraud risk score",
 }
 
-# Core tools are always available (llmSHAP permanent keys); optional tools are the players whose impact we attribute.
-CORE_TOOLS = ["lookup_customer", "check_credit"]
-OPTIONAL_TOOLS = ["sanctions_screening", "order_history", "fraud_risk_score"]
+# Every combination of tools is recorded, so any tool can be disabled in the demo. For the attribution, pinned tools are the baseline
+# that is always present (llmSHAP permanent keys) and optional tools are the players whose impact is measured.
+PINNED_TOOLS = ["lookup_customer"]
+OPTIONAL_TOOLS = ["check_credit", "sanctions_screening", "order_history", "fraud_risk_score"]
 
 NUMBER_OF_ORDERS = 50
 
