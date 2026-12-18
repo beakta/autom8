@@ -4,11 +4,12 @@ import logging
 from typing import Any
 
 import anyio
-import httpx
 from anyio.from_thread import start_blocking_portal
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
+
+from .mcp_oauth import LoginRequired, log_in, server_http_client, session_auth
 
 
 logger = logging.getLogger("autom8.mcp")
@@ -16,7 +17,7 @@ logger.addHandler(logging.NullHandler())
 
 
 @asynccontextmanager
-async def _connect_server(server_config: dict[str, Any]):
+async def _connect_server(server_name: str, server_config: dict[str, Any]):
     timeout_seconds = server_config.get("timeout_seconds", 60)
     async with AsyncExitStack() as connection_stack:
         if server_config["transport"] == "stdio":
@@ -24,7 +25,8 @@ async def _connect_server(server_config: dict[str, Any]):
                                                env=server_config.get("env"), cwd=server_config.get("cwd"))
             streams = await connection_stack.enter_async_context(stdio_client(parameters))
         else:
-            http_client = await connection_stack.enter_async_context(httpx.AsyncClient(headers=server_config.get("headers"), timeout=timeout_seconds))
+            authentication = session_auth(server_name, server_config) if "oauth" in server_config else None
+            http_client = await connection_stack.enter_async_context(server_http_client(server_config, authentication))
             streams = await connection_stack.enter_async_context(streamable_http_client(server_config["url"], http_client=http_client))
         session = await connection_stack.enter_async_context(ClientSession(streams[0], streams[1],
                                                                           read_timeout_seconds=timedelta(seconds=timeout_seconds)))
@@ -51,9 +53,13 @@ def connect_servers(server_configs: dict[str, dict[str, Any]]):
             sessions = {}
             for server_name, server_config in server_configs.items():
                 try:
-                    connection = portal.wrap_async_context_manager(_connect_server(server_config))
+                    if "oauth" in server_config:
+                        log_in(server_name, server_config)
+                    connection = portal.wrap_async_context_manager(_connect_server(server_name, server_config))
                     sessions[server_name] = connection.__enter__()
                     connection_stack.callback(close_connection, server_name, connection)
+                except LoginRequired as error:
+                    logger.warning("%s; continuing without its tools.", error)
                 except Exception:
                     logger.warning("MCP server '%s' is unavailable; continuing without its tools.", server_name)
                     logger.debug("MCP connection failed for '%s'", server_name, exc_info=True)

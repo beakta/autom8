@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import json
 import os
 import socket
 import subprocess
@@ -8,7 +9,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 import yaml
 from mcp.types import CallToolResult, ListToolsResult, Tool
@@ -23,14 +26,12 @@ def stdio_config(**overrides):
     return {"transport": "stdio", "command": sys.executable, "args": [str(SERVER_SCRIPT)], **overrides}
 
 
-@pytest.fixture
-def http_server(tmp_path):
+@contextmanager
+def running_server(request_log, **environment):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-    request_log = tmp_path / "requests.log"
-    server_environment = {**os.environ, "AUTOM8_TEST_TRANSPORT": "http", "AUTOM8_TEST_PORT": str(port),
-                          "AUTOM8_TEST_REQUEST_LOG": str(request_log)}
+    server_environment = {**os.environ, **environment, "AUTOM8_TEST_PORT": str(port), "AUTOM8_TEST_REQUEST_LOG": str(request_log)}
     process = subprocess.Popen([sys.executable, str(SERVER_SCRIPT)], env=server_environment)
     try:
         deadline = time.monotonic() + 15
@@ -44,8 +45,7 @@ def http_server(tmp_path):
                 if time.monotonic() >= deadline:
                     pytest.fail("HTTP test server did not start")
                 time.sleep(0.05)
-        yield {"transport": "streamable_http", "url": f"http://127.0.0.1:{port}/mcp",
-               "headers": {"Authorization": "Bearer test-token"}}, request_log
+        yield f"http://127.0.0.1:{port}/mcp"
     finally:
         process.terminate()
         try:
@@ -53,6 +53,13 @@ def http_server(tmp_path):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+@pytest.fixture
+def http_server(tmp_path):
+    request_log = tmp_path / "requests.log"
+    with running_server(request_log, AUTOM8_TEST_TRANSPORT="http") as url:
+        yield {"transport": "streamable_http", "url": url, "headers": {"Authorization": "Bearer test-token"}}, request_log
 
 
 def test_yaml_agent_uses_mcp_and_python_tools_without_api_changes(tmp_path, monkeypatch):
@@ -429,7 +436,7 @@ def test_cleanup_failure_is_logged_and_does_not_mask_model_errors(monkeypatch, c
     closed = []
 
     @contextmanager
-    def fake_connection(server_config):
+    def fake_connection(server_name, server_config):
         try:
             yield object()
         finally:
@@ -630,3 +637,118 @@ def test_cli_initializes_and_prints_readiness_before_input(fake_mcp_connection, 
     assert isinstance(execution_ids[0], int)
     for agent_id in ("coder", "reviewer"):
         assert agents[agent_id].mcp_status == {"healthy": "disconnected", "broken": "disconnected"}
+
+
+def approve_logins(monkeypatch, capsys):
+    """Act as the user: open each printed login address, approve it, and paste back the redirect address."""
+    logins = []
+
+    def paste_redirect_address(prompt):
+        authorization_url = next(line for line in capsys.readouterr().err.splitlines() if line.startswith("http"))
+        query = parse_qs(urlsplit(authorization_url).query)
+        logins.append(query)
+        return f"{query['redirect_uri'][0]}?code=approved&state={query['state'][0]}\n"
+
+    monkeypatch.setattr("autom8.mcp_oauth._read_line", paste_redirect_address)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    return logins
+
+
+@pytest.fixture
+def oauth_server(tmp_path, request):
+    request_log = tmp_path / "requests.log"
+    with running_server(request_log, AUTOM8_TEST_TRANSPORT="oauth", AUTOM8_TEST_TOKEN_LIFETIME="1", **getattr(request, "param", {})) as url:
+        oauth_config = {"client_id": "test-client", "client_secret": "test-secret", "token_file": str(tmp_path / "oauth" / "calculator.json")}
+        yield {"transport": "streamable_http", "url": url, "oauth": oauth_config}, request_log
+
+
+def test_oauth_logs_in_once_and_refreshes_tokens_across_calls_and_restarts(oauth_server, monkeypatch, capsys):
+    server_config, request_log = oauth_server
+    logins = approve_logins(monkeypatch, capsys)
+    for connection in range(2):
+        tools = MCPTools({"calculator": server_config}, {"calculator": ["add"]}, [])
+        with tools.connect():
+            for call in range(2):
+                time.sleep(1.1)  # Let the one-second access token expire.
+                assert tools.call("calculator__add", {"left": 4}).model_output["structuredContent"]["total"] == 5
+    grant_types = [json.loads(line)["grant_type"] for line in request_log.read_text().splitlines()]
+    assert grant_types[0] == "authorization_code"
+    assert len(grant_types) >= 5 and set(grant_types[1:]) == {"refresh_token"}
+    assert len(logins) == 1
+    assert logins[0]["client_id"] == ["test-client"]
+    assert logins[0]["scope"] == ["tools"]
+    token_file = Path(server_config["oauth"]["token_file"])
+    assert token_file.stat().st_mode & 0o777 == 0o600
+    assert json.loads(token_file.read_text())["tokens"]["refresh_token"] == "refresh-token"
+
+
+@pytest.mark.parametrize("oauth_server", [{"AUTOM8_TEST_OAUTH_CHALLENGE": "everything"}], indirect=True)
+def test_oauth_login_finds_metadata_announced_only_in_the_server_challenge(oauth_server, monkeypatch, capsys):
+    server_config, request_log = oauth_server
+    logins = approve_logins(monkeypatch, capsys)
+    tools = MCPTools({"calculator": server_config}, {"calculator": ["add"]}, [])
+    with tools.connect():
+        assert tools.call("calculator__add", {"left": 4}).model_output["structuredContent"]["total"] == 5
+    assert len(logins) == 1
+
+
+@pytest.mark.parametrize("oauth_server", [{"AUTOM8_TEST_GATEWAY_HEADER": "gateway-key"}], indirect=True)
+def test_oauth_sends_configured_headers_to_the_server_but_not_the_authorization_server(oauth_server, monkeypatch, capsys):
+    server_config, request_log = oauth_server
+    approve_logins(monkeypatch, capsys)
+    tools = MCPTools({"calculator": {**server_config, "headers": {"X-Gateway": "gateway-key"}}}, {"calculator": ["add"]}, [])
+    with tools.connect():
+        time.sleep(1.1)  # Let the access token expire, so the session refreshes it.
+        assert tools.call("calculator__add", {"left": 4}).model_output["structuredContent"]["total"] == 5
+    token_requests = [json.loads(line) for line in request_log.read_text().splitlines()]
+    assert [token_request["grant_type"] for token_request in token_requests][:2] == ["authorization_code", "refresh_token"]
+    assert not any(token_request["gateway_header"] for token_request in token_requests)
+
+
+def test_oauth_rejected_refresh_clears_tokens_and_the_next_connection_logs_in(oauth_server, monkeypatch, capsys, caplog):
+    server_config, request_log = oauth_server
+    logins = approve_logins(monkeypatch, capsys)
+    token_file = Path(server_config["oauth"]["token_file"])
+    tools = MCPTools({"calculator": server_config}, {"calculator": ["add"]}, [])
+    with tools.connect():
+        stored = json.loads(token_file.read_text())
+        token_file.write_text(json.dumps({**stored, "tokens": {**stored["tokens"], "refresh_token": "revoked"}}))
+    with tools.connect():
+        time.sleep(1.1)
+        assert tools.call("calculator__add", {"left": 4}).is_error is True
+    assert "tokens" not in json.loads(token_file.read_text())
+    with tools.connect():
+        assert tools.call("calculator__add", {"left": 4}).model_output["structuredContent"]["total"] == 5
+    assert len(logins) == 2
+
+
+def test_oauth_login_without_a_terminal_leaves_the_server_unavailable(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    server_config = {"transport": "streamable_http", "url": "http://127.0.0.1:9/mcp", "oauth": {"token_file": str(tmp_path / "tokens.json")}}
+    tools = MCPTools({"calculator": server_config}, {"calculator": ["add"]}, [])
+    with tools.connect():
+        assert tools.status == {"calculator": "unavailable"}
+    assert "needs an OAuth login, which requires an interactive terminal" in caplog.text
+
+
+def test_configured_headers_override_client_defaults_and_reach_only_the_server_origin():
+    from autom8.mcp_oauth import server_http_client
+
+    async def prepared_headers():
+        configured_headers = {"User-Agent": "configured-agent", "X-Gateway": "gateway-key", "Authorization": "Bearer configured"}
+        async with server_http_client({"url": "https://mcp.example/mcp", "headers": configured_headers}) as client:
+            requests = {"session": client.build_request("POST", "https://mcp.example/mcp"),
+                        "server metadata": httpx.Request("GET", "https://mcp.example/.well-known/oauth-protected-resource/mcp"),
+                        "authorization server": httpx.Request("POST", "https://auth.example/token"),
+                        "own authorization": httpx.Request("POST", "https://mcp.example/mcp", headers={"Authorization": "Bearer access"})}
+            for request in requests.values():
+                for hook in client.event_hooks["request"]:
+                    await hook(request)
+            return {name: request.headers for name, request in requests.items()}
+
+    headers = asyncio.run(prepared_headers())
+    assert headers["session"]["User-Agent"] == "configured-agent"
+    assert headers["server metadata"]["X-Gateway"] == "gateway-key"
+    assert "X-Gateway" not in headers["authorization server"]
+    assert "Authorization" not in headers["authorization server"]
+    assert headers["own authorization"]["Authorization"] == "Bearer access"

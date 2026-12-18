@@ -223,6 +223,7 @@ Use the MCP server's connection details and advertised tool names.
 | --- | --- |
 | `transport` | How to connect: `stdio` launches a local process; `streamable_http` connects to an HTTP endpoint. |
 | `url`, `headers` | HTTP endpoint and optional authentication headers. |
+| `oauth` | OAuth login for HTTP servers that require it; see [OAuth login](#oauth-login). |
 | `command`, `args` | Command and optional arguments used to launch a local server. |
 | `env`, `cwd` | Environment variables and working directory for the local server process. Pass local server credentials through `env`. |
 | `startup_timeout_seconds` | Timeout for initialization and tool discovery, applied separately to each. Defaults to 10 seconds. |
@@ -250,8 +251,41 @@ If a tool call fails, its tools remain available and the model receives the erro
 Autom8 does not automatically retry the call; the model can choose whether to make another attempt.
 MCP calls appear in `result.tool_calls`, and `result.results("mcp")` returns their full results.
 
-Supports stdio and Streamable HTTP with configured credentials or headers.
-Interactive OAuth login is not supported.
+Supports stdio and Streamable HTTP with configured credentials, headers, or OAuth.
+
+### OAuth login
+
+Add `oauth` to an HTTP server that requires an OAuth login, such as Google's Calendar MCP server:
+
+```yaml
+mcp_servers:
+  calendar:
+    transport: streamable_http
+    url: https://calendarmcp.googleapis.com/mcp/v1
+    oauth:
+      client_id: "${GOOGLE_CLIENT_ID}"
+      client_secret: "${GOOGLE_CLIENT_SECRET}"
+```
+
+When no login is stored, connecting prints a login address in the terminal.
+Open it in any browser and approve access.
+The browser is then sent to the redirect address, which shows an error page because nothing serves it; paste that page's full address back into the terminal.
+Autom8 stores the tokens and refreshes them as they expire, so later connections do not ask again.
+Without an interactive terminal, a server that needs a login is unavailable.
+To use a server without a terminal, log in once with a terminal, then copy the token file to the machine that runs the agent.
+If the server rejects the stored login, Autom8 removes it and the next connection asks again.
+
+| Setting | Purpose |
+| --- | --- |
+| `client_id`, `client_secret` | Credentials of an OAuth client registered with the server's authorization server. Omit them for servers that register clients automatically, and use `oauth: {}`. |
+| `redirect_uri` | The address the browser is sent to after approval. It must be registered with the OAuth client. Defaults to `http://localhost:8765/callback`. |
+| `token_file` | Where tokens are stored, readable only by the owner. Defaults to `~/.autom8/oauth/<server name>.json`. |
+
+Autom8 requests the scopes the server advertises.
+Configured `headers` are sent only to the MCP server's own origin, never to the authorization server.
+For Google, create the OAuth client with "Use this client for an AI-powered agent" selected, and enable both the Calendar API and the Calendar MCP API.
+Google expires logins after 7 days while the OAuth app's publishing status is "Testing".
+See [examples/calendar](examples/calendar) for a chat agent that uses Google Calendar.
 
 
 ## Autom8 Built-in tools
