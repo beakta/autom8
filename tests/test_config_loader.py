@@ -102,7 +102,12 @@ def test_load_mcp_config_expands_selected_server_environment(tmp_path, monkeypat
     ({"transport": "stdio", "command": "python", "timeout_seconds": True}, "*", "timeout_seconds"),
     ({"transport": "stdio", "command": "python", "timeout_seconds": float("inf")}, "*", "timeout_seconds"),
     ({"transport": "stdio", "command": "python"}, "add", "list of tool names"),
-    ({"transport": "stdio", "command": "python"}, [123], "list of tool names")])
+    ({"transport": "stdio", "command": "python"}, [123], "list of tool names"),
+    ({"transport": "streamable_http", "url": "https://example.com/mcp", "oauth": {"client_id": "client"}}, "*", None),
+    ({"transport": "stdio", "command": "python", "oauth": {}}, "*", "streamable_http"),
+    ({"transport": "streamable_http", "url": "https://example.com/mcp", "oauth": None}, "*", "oauth"),
+    ({"transport": "streamable_http", "url": "https://example.com/mcp", "oauth": {"scope": "read"}}, "*", "oauth"),
+    ({"transport": "streamable_http", "url": "https://example.com/mcp", "oauth": {"client_secret": "secret"}}, "*", "client_id")])
 def test_load_mcp_config_validation(tmp_path, server_config, selection, error):
     import yaml
     path = tmp_path / "agents.yaml"

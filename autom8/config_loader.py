@@ -91,6 +91,17 @@ def _load_mcp_config(raw_config: Dict[str, Any], selected_agent: Dict[str, Any])
                 raise ValueError(f"MCP server '{server_name}' {field_name} must be a mapping of strings")
             if field_name in server_config:
                 server_config[field_name] = {key: expand_environment(value) for key, value in values.items()}
+        if "oauth" in server_config:
+            oauth_config = server_config["oauth"]
+            if server_config["transport"] != "streamable_http":
+                raise ValueError(f"MCP server '{server_name}' oauth requires the streamable_http transport")
+            oauth_fields = ("client_id", "client_secret", "redirect_uri", "token_file")
+            if not isinstance(oauth_config, dict) or any(key not in oauth_fields or not isinstance(value, str)
+                                                         for key, value in oauth_config.items()):
+                raise ValueError(f"MCP server '{server_name}' oauth must be a mapping of strings with keys: {', '.join(oauth_fields)}")
+            if "client_secret" in oauth_config and "client_id" not in oauth_config:
+                raise ValueError(f"MCP server '{server_name}' oauth client_secret requires client_id")
+            server_config["oauth"] = {key: expand_environment(value) for key, value in oauth_config.items()}
         selected_servers[server_name] = server_config
     return selected_servers, {name: tools for name, tools in tool_selection.items() if tools}
 
