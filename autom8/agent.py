@@ -140,6 +140,8 @@ class Agent:
             "model": model,
             "input": prompt,
             "max_output_tokens": self.max_completion_tokens,
+            "num_retries": 5,
+            "retry_strategy": "exponential_backoff_retry",
         }
         available_tools = self.tools + self._mcp_tools.definitions
         if available_tools:
