@@ -78,6 +78,8 @@ def test_execute_llm_call_forwards_tools_and_response_options(monkeypatch):
     agent._execute_llm_call([{"role": "user", "content": "Q"}], "m", response_format)
     assert request_options["input"] == [{"role": "user", "content": "Q"}]
     assert request_options["max_output_tokens"] == 2000
+    assert request_options["num_retries"] == 5
+    assert request_options["retry_strategy"] == "exponential_backoff_retry"
     assert request_options["parallel_tool_calls"] is False
     assert request_options["text_format"] == response_format
     assert request_options["tools"][-1] == hosted_tool
