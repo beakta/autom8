@@ -35,6 +35,27 @@ def test_execute_llm_call_forwards_optional_reasoning_effort(monkeypatch):
     assert "reasoning" not in captured_request_options[1]
 
 
+@pytest.mark.parametrize("model", ["sap/gpt-5-mini", "openai/gpt-5-mini"])
+def test_reasoning_effort_is_forwarded_to_supported_models(monkeypatch, caplog, model):
+    request_options = {}
+    monkeypatch.setattr("autom8.agent.responses", lambda **kwargs: request_options.update(kwargs) or text_response("A"))
+    Agent(model=model, reasoning_effort="medium", tool_registry={}).invoke("Q")
+    assert request_options["reasoning"] == {"effort": "medium"}
+    assert "reasoning_effort" not in caplog.text
+
+
+def test_unsupported_reasoning_effort_is_omitted_for_model_override_and_warns_once(monkeypatch, caplog):
+    captured_request_options = []
+    monkeypatch.setattr("autom8.agent.responses", lambda **kwargs: captured_request_options.append(kwargs) or text_response("A"))
+    agent = Agent(model="openai/gpt-5-mini", reasoning_effort="medium", tool_registry={})
+    agent.invoke("Q", model="openai/gpt-4o")
+    agent.invoke("Q", model="openai/gpt-4o")
+    agent.invoke("Q")
+    assert ["reasoning" in request_options for request_options in captured_request_options] == [False, False, True]
+    warnings = [record.getMessage() for record in caplog.records if record.name == "autom8.agent"]
+    assert warnings == ["Model 'openai/gpt-4o' does not support reasoning_effort; ignoring the configured value 'medium'."]
+
+
 def test_from_config_decorates_only_builtin_tools(monkeypatch):
     def custom_tool() -> ToolResult:
         return ToolResult(type="data", values=[], model_output={})

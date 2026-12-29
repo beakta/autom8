@@ -1,9 +1,10 @@
 from contextlib import contextmanager
 import inspect
 import json
+import logging
 from uuid import uuid4
 
-from litellm import completion_cost, responses
+from litellm import BadRequestError, completion_cost, get_llm_provider, get_supported_openai_params, responses
 from opentelemetry.trace import NoOpTracer, Status, StatusCode
 from typing import Any, Callable, Dict, List
 
@@ -11,6 +12,8 @@ from . import tracing
 from .mcp_tools import MCPTools
 from .results import AgentResult, Message, Reasoning, ToolCall, ToolRequest, ToolResult
 from .tools import TOOL_REGISTRY
+
+logger = logging.getLogger("autom8.agent")
 
 DEFAULT_GRAPH_ID = "default"
 DEFAULT_MAX_TURNS = 100
@@ -55,6 +58,7 @@ class Agent:
         self.max_completion_tokens = max_completion_tokens
         self.tool_choice = tool_choice
         self.reasoning_effort = reasoning_effort
+        self._models_warned_about_reasoning_effort: set[str] = set()
         self.max_turns = max_turns
         self.parallel_tool_calls = parallel_tool_calls
         self.hosted_tools = [dict(hosted_tool) for hosted_tool in hosted_tools or []]
@@ -151,10 +155,25 @@ class Agent:
                 request_options["parallel_tool_calls"] = self.parallel_tool_calls
         if response_format is not None:
             request_options["text_format"] = response_format
-        if self.reasoning_effort is not None:
+        if self.reasoning_effort is not None and self._supports_reasoning_effort(model):
             request_options["reasoning"] = {"effort": self.reasoning_effort}
 
         return responses(**request_options)  # type: ignore
+
+
+    def _supports_reasoning_effort(self, model: str) -> bool:
+        try:
+            # LiteLLM's per-model support rules expect the model name without its provider prefix.
+            model_name, provider, _, _ = get_llm_provider(model=model)
+        except BadRequestError:
+            return True  # Unknown provider: let the model call itself report the error.
+        supported_params = get_supported_openai_params(model=model_name, custom_llm_provider=provider)
+        if supported_params is None or "reasoning_effort" in supported_params:
+            return True
+        if model not in self._models_warned_about_reasoning_effort:
+            self._models_warned_about_reasoning_effort.add(model)
+            logger.warning("Model '%s' does not support reasoning_effort; ignoring the configured value '%s'.", model, self.reasoning_effort)
+        return False
 
 
     def _format_prompt(self, prompt: List[Dict[str, Any]], role: str, input: Any):
