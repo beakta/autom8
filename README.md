@@ -111,7 +111,7 @@ For local development setup, see [CONTRIBUTING.md](CONTRIBUTING.md).
 ```yaml
 defaults:
   model: provider/model-name
-  reasoning_effort: string
+  reasoning_effort: string  # ignored with a warning if LiteLLM reports the model does not support it
   max_turns: integer  # max LLM calls per invoke, default 100
   max_completion_tokens: integer
   tool_choice: string

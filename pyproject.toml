@@ -5,7 +5,7 @@ description = "Minimal framework for building LLM agents"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "litellm==1.91.3",
+    "litellm==1.115.1",
     "tenacity>=8,<10",
     "PyYAML>=6.0.0",
     "mcp>=1.30,<2",
