@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, List
 from . import tracing
 from .mcp_tools import MCPTools
 from .results import AgentResult, Message, Reasoning, ToolCall, ToolRequest, ToolResult
-from .tools import TOOL_REGISTRY
+from .tools import TOOL_REGISTRY, FileTools, bind_file_tools
 
 logger = logging.getLogger("autom8.agent")
 
@@ -49,12 +49,12 @@ class Agent:
             raise ValueError("max_turns must be a positive integer")
         self.execution_id = str(execution_id) if execution_id is not None else None
         self.default_model = model
-        self.tool_registry = dict(tool_registry)
+        self.tool_registry = bind_file_tools(tool_registry)
         self._tool_signatures = {tool_name: inspect.signature(tool) for tool_name, tool in tool_registry.items()}
         if builtin_tool_decorator is not None:
             for tool_name, tool in tool_registry.items():
-                if TOOL_REGISTRY.get(tool_name) is tool:
-                    self.tool_registry[tool_name] = builtin_tool_decorator(tool)
+                if TOOL_REGISTRY.get(tool_name) is tool or isinstance(getattr(tool, "__self__", None), FileTools):
+                    self.tool_registry[tool_name] = builtin_tool_decorator(self.tool_registry[tool_name])
         self.max_completion_tokens = max_completion_tokens
         self.tool_choice = tool_choice
         self.reasoning_effort = reasoning_effort

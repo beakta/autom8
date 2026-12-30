@@ -10,106 +10,140 @@ GRAY = "\u001b[38;5;245m"
 RESET = "\u001b[0m"
 
 
-def _resolve_abs_path(path_str: str) -> Path:
-    """
-    Resolve a user-provided path into an absolute Path, expanding "~" and
-    treating relative paths as relative to the current working directory.
-    :param path_str: The path to resolve.
-    :return: The absolute Path for the resolved location.
-    """
-    path = Path(path_str).expanduser()
-    if not path.is_absolute():
-        path = (Path.cwd() / path).resolve()
-    return path
+
+####################
+# FILE - READ & WRITE
+####################
+class FileTools:
+    """File tools confined to a workspace root, defaulting to the current working directory."""
+
+    def __init__(self, workspace_root: str | Path | None = None):
+        self.workspace_root = Path(workspace_root or Path.cwd()).expanduser().resolve()
 
 
-def read_file_tool(filename: str = ".") -> ToolResult:
-    """
-    Gets the full content of a file provided by the user.
-    :param filename: The name of the file to read.
-    :return: A tool result containing the file path and content.
-    """
-    print(f"{GRAY}Reading {filename} {RESET}")
-    try:
-        full_path = _resolve_abs_path(filename)
-        with open(str(full_path), "r") as f:
-            content = f.read()
-        result = {"file_path": str(full_path), "content": content}
-        return ToolResult(type="data", values=[result], model_output=result)
-    except Exception as e:
-        result = {"error": str(e)}
-        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+    def _resolve_abs_path(self, path_str: str) -> Path:
+        path = (self.workspace_root / Path(path_str).expanduser()).resolve()
+        if not path.is_relative_to(self.workspace_root):
+            raise PermissionError(f"{path_str} is outside the workspace {self.workspace_root}")
+        return path
 
 
-def list_files_tool(path: str = ".") -> ToolResult:
-    """
-    Lists the files in a directory provided by the user.
-    :param path: The path to a directory to list files from.
-    :return: A tool result containing the files in the directory.
-    """
-    print(f"{GRAY}Listing files at {path} {RESET}")
-    try:
-        full_path = _resolve_abs_path(path)
-        all_files = []
-        for item in full_path.iterdir():
-            all_files.append({"filename": item.name, "type": "file" if item.is_file() else "dir"})
-        result = {"path": str(full_path), "files": all_files}
-        return ToolResult(type="data", values=[result], model_output=result)
-    except Exception as e:
-        result = {"error": str(e)}
-        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
-
-
-def edit_file_tool(path: str = ".", old_str: str = "", new_str: str = "") -> ToolResult:
-    """
-    Replaces first occurrence of old_str with new_str in file. If old_str is empty,
-    create/overwrite file with new_str.
-    :param path: The path to the file to edit.
-    :param old_str: The string to replace.
-    :param new_str: The string to replace with.
-    :return: A tool result containing the path and action taken.
-    """
-    print(f"{GRAY}Editing file {path} {RESET}")
-    try:
-        full_path = _resolve_abs_path(path)
-        if not full_path.exists() and old_str != "":
-            result = {"path": str(full_path), "action": "path does not exist"}
-            return ToolResult(type="data", values=[result], model_output=result, is_error=True)
-        if old_str == "":
-            full_path.write_text(new_str, encoding="utf-8")
-            result = {"path": str(full_path), "action": f"Created file {path}"}
+    def read_file(self, filename: str = ".") -> ToolResult:
+        """
+        Gets the full content of a file provided by the user.
+        :param filename: The name of the file to read.
+        :return: A tool result containing the file path and content.
+        """
+        print(f"{GRAY}Reading {filename} {RESET}")
+        try:
+            full_path = self._resolve_abs_path(filename)
+            with open(str(full_path), "r") as f:
+                content = f.read()
+            result = {"file_path": str(full_path), "content": content}
             return ToolResult(type="data", values=[result], model_output=result)
-        original = full_path.read_text(encoding="utf-8")
-        if original.find(old_str) == -1:
-            result = {"path": str(full_path), "action": "old_str not found"}
+        except Exception as e:
+            result = {"error": str(e)}
             return ToolResult(type="data", values=[result], model_output=result, is_error=True)
-        edited = original.replace(old_str, new_str, 1)
-        full_path.write_text(edited, encoding="utf-8")
-        result = {"path": str(full_path), "action": "Edited: old_str replaced by new_str successfully"}
-        return ToolResult(type="data", values=[result], model_output=result)
-    except Exception as e:
-        result = {"error": str(e)}
-        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
 
 
-def create_directory_tool(path: str = ".") -> ToolResult:
-    """
-    Creates a directory at the provided path. If parent directories do not exist,
-    they are created automatically.
-    :param path: The path to create.
-    :return: A tool result containing the path and action taken.
-    """
-    print(f"{GRAY}Creating directory {path} {RESET}")
-    try:
-        full_path = _resolve_abs_path(path)
-        full_path.mkdir(parents=True, exist_ok=True)
-        result = {"path": str(full_path), "action": "Directory created successfully"}
-        return ToolResult(type="data", values=[result], model_output=result)
-    except Exception as e:
-        result = {"error": str(e)}
-        return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+    def list_files(self, path: str = ".") -> ToolResult:
+        """
+        Lists the files in a directory provided by the user.
+        :param path: The path to a directory to list files from.
+        :return: A tool result containing the files in the directory.
+        """
+        print(f"{GRAY}Listing files at {path} {RESET}")
+        try:
+            full_path = self._resolve_abs_path(path)
+            all_files = []
+            for item in full_path.iterdir():
+                all_files.append({"filename": item.name, "type": "file" if item.is_file() else "dir"})
+            result = {"path": str(full_path), "files": all_files}
+            return ToolResult(type="data", values=[result], model_output=result)
+        except Exception as e:
+            result = {"error": str(e)}
+            return ToolResult(type="data", values=[result], model_output=result, is_error=True)
 
 
+    def edit_file(self, path: str = ".", old_str: str = "", new_str: str = "") -> ToolResult:
+        """
+        Replaces first occurrence of old_str with new_str in file. If old_str is empty,
+        create/overwrite file with new_str.
+        :param path: The path to the file to edit.
+        :param old_str: The string to replace.
+        :param new_str: The string to replace with.
+        :return: A tool result containing the path and action taken.
+        """
+        print(f"{GRAY}Editing file {path} {RESET}")
+        try:
+            full_path = self._resolve_abs_path(path)
+            if not full_path.exists() and old_str != "":
+                result = {"path": str(full_path), "action": "path does not exist"}
+                return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+            if old_str == "":
+                full_path.write_text(new_str, encoding="utf-8")
+                result = {"path": str(full_path), "action": f"Created file {path}"}
+                return ToolResult(type="data", values=[result], model_output=result)
+            original = full_path.read_text(encoding="utf-8")
+            if original.find(old_str) == -1:
+                result = {"path": str(full_path), "action": "old_str not found"}
+                return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+            edited = original.replace(old_str, new_str, 1)
+            full_path.write_text(edited, encoding="utf-8")
+            result = {"path": str(full_path), "action": "Edited: old_str replaced by new_str successfully"}
+            return ToolResult(type="data", values=[result], model_output=result)
+        except Exception as e:
+            result = {"error": str(e)}
+            return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+
+
+    def create_directory(self, path: str = ".") -> ToolResult:
+        """
+        Creates a directory at the provided path. If parent directories do not exist,
+        they are created automatically.
+        :param path: The path to create.
+        :return: A tool result containing the path and action taken.
+        """
+        print(f"{GRAY}Creating directory {path} {RESET}")
+        try:
+            full_path = self._resolve_abs_path(path)
+            full_path.mkdir(parents=True, exist_ok=True)
+            result = {"path": str(full_path), "action": "Directory created successfully"}
+            return ToolResult(type="data", values=[result], model_output=result)
+        except Exception as e:
+            result = {"error": str(e)}
+            return ToolResult(type="data", values=[result], model_output=result, is_error=True)
+
+
+def create_file_tools(workspace_root: str | Path | None = None) -> dict:
+    """Return a tool registry with the file tools confined to workspace_root."""
+    file_tools = FileTools(workspace_root)
+    return {
+        "read_file": file_tools.read_file,
+        "list_files": file_tools.list_files,
+        "edit_file": file_tools.edit_file,
+        "create_directory": file_tools.create_directory,
+    }
+
+
+_default_file_tools = FileTools()
+read_file_tool = _default_file_tools.read_file
+list_files_tool = _default_file_tools.list_files
+edit_file_tool = _default_file_tools.edit_file
+create_directory_tool = _default_file_tools.create_directory
+
+
+def bind_file_tools(tool_registry: dict) -> dict:
+    """Return a copy of tool_registry with the default file tools rebound to the current working directory."""
+    file_tools = FileTools()
+    return {tool_name: getattr(file_tools, tool.__name__) if getattr(tool, "__self__", None) is _default_file_tools else tool
+            for tool_name, tool in tool_registry.items()}
+
+
+
+####################
+# GIT
+####################
 def git_status_tool() -> ToolResult:
     """
     Return git status --porcelain output for the current repository.
