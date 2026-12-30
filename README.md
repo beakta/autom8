@@ -300,6 +300,19 @@ See [examples/calendar](examples/calendar) for a chat agent that uses Google Cal
 | `git_diff` | `path: str` | Return `git diff`, optionally limited to one path. |
 | `git_commit` | `message: str` | Create a local git commit. |
 
+The file tools can only access paths inside a workspace root, which defaults to the working directory when the `Agent` is created.
+Relative paths resolve against that root, and paths that lead outside it, including through symlinks, are rejected.
+To choose a different root, create the file tools explicitly:
+
+```python
+from autom8 import Agent
+from autom8.tools import create_file_tools
+
+agent = Agent(model="openai/gpt-5-mini", tool_registry=create_file_tools("/projects/myapp"))
+```
+
+This limit does not apply to Git tools, custom tools, or MCP servers, and it is not an OS sandbox.
+
 
 ## Browser tools
 
